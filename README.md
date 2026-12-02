@@ -47,7 +47,7 @@ Full install, CLI, and Python guides live in the [documentation](https://sdk.ori
 ## Security
 
 - **Keys stay local.** Transactions are signed in your process, and only the signed transaction is sent to your RPC endpoint. Private keys are read from environment variables or `.env`.
-- **Protect `.env`.** It holds private keys. It is gitignored, and `install.sh` creates it readable only by you. Do not share or commit it.
+- **Protect `.env`.** It holds private keys. `install.sh` creates it in the current directory, readable only by you, and will not write over an existing path. This repository's `.gitignore` excludes `.env`, but your own repository may not: add `.env` to its `.gitignore` before staging files. Do not share it.
 - **Choose your RPC.** `install.sh` probes several public Sepolia RPC endpoints and writes the first one that responds to `.env`. Set `SEPOLIA_RPC_URL` yourself to use a provider you trust.
 - **Contract ABIs are verified.** The build downloads them from a pinned `protocol` release and rejects any file whose SHA-256 does not match.
 - **No network service.** The SDK and CLI run in your environment and do not open a listening port.
