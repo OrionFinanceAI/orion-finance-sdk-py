@@ -262,6 +262,9 @@ post_install() {
     [ -n "$strategist_key" ] || strategist_key="$manager_key"
 
     # ─── write .env ─────────────────────────────────────────────────────────
+    # Create the file owner-only from the start: a plain redirect would leave the
+    # private keys readable by other local users until the chmod below runs.
+    umask 077
     {
         echo "# Orion Finance SDK - Environment Variables"
         echo "# Docs: https://sdk.orionfinance.ai/"
