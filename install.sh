@@ -220,7 +220,8 @@ post_install() {
     esac
 
     env_file="./.env"
-    if [ -f "$env_file" ]; then
+    # -e follows symlinks and -L catches dangling ones, so any existing path is left alone.
+    if [ -e "$env_file" ] || [ -L "$env_file" ]; then
         log ".env already exists - leaving it untouched."
         echo "" >&2
         return
@@ -262,9 +263,11 @@ post_install() {
     [ -n "$strategist_key" ] || strategist_key="$manager_key"
 
     # ─── write .env ─────────────────────────────────────────────────────────
-    # Create the file owner-only from the start: a plain redirect would leave the
-    # private keys readable by other local users until the chmod below runs.
+    # Create the file exclusively (noclobber opens with O_EXCL) and owner-only. If
+    # anything appeared at this path since the check above, including a symlink,
+    # the write fails instead of sending the private keys through it.
     umask 077
+    set -C
     {
         echo "# Orion Finance SDK - Environment Variables"
         echo "# Docs: https://sdk.orionfinance.ai/"
@@ -288,7 +291,8 @@ post_install() {
         echo ""
         echo "# Vault address - set after running: orion deploy-vault"
         echo "# ORION_VAULT_ADDRESS="
-    } > "$env_file"
+    } > "$env_file" || { set +C; err "$env_file appeared while you were answering the prompts; not writing keys to it."; }
+    set +C
     chmod 600 "$env_file"
 
     log_ok ".env created at $env_file"
