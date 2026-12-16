@@ -1,32 +1,63 @@
+# Publishes orion-finance-sdk-py to PyPI via trusted publishing (OIDC).
+# Triggers: GitHub Release (manual), workflow_call from release-please, or workflow_dispatch.
+# Requires a Trusted Publisher on PyPI for this repo + release.yml + pypi-publish.
+# No PYPI_TOKEN — id-token: write only.
 name: release
 
 on:
-  workflow_run:
-    workflows: ["build"]
-    types:
-      - completed
-    branches:
-      - main
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Git tag to publish (e.g. v2.3.3)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish (e.g. v2.3.3); must exist and match pyproject version"
+        required: true
+        type: string
+
+concurrency:
+  group: publish-${{ github.workflow }}
+  cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
 
 jobs:
   release:
-    # Publish only after a successful build of a push to main. The trigger also fires
-    # for failed builds and for pull requests from forks, which must not publish.
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
-    concurrency: release
-
+    environment: pypi-publish
+    permissions:
+      contents: read
+      id-token: write # OIDC → PyPI trusted publisher
     steps:
-      # Build the exact commit that passed the build workflow, not whatever main is now.
+      - name: Resolve ref
+        id: ref
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "release" ]; then
+            TAG="$RELEASE_TAG"
+          else
+            # workflow_call or workflow_dispatch
+            TAG="$INPUT_TAG"
+          fi
+          TAG="${TAG#v}"
+          TAG="v${TAG}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ref=refs/tags/${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ steps.ref.outputs.ref }}
           persist-credentials: false
 
       - name: Set up Python 3.12
@@ -34,28 +65,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Cache Python packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .venv
-          key: ${{ runner.os }}-python-${{ hashFiles('**/requirements.txt', '**/pyproject.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-python-
+      - name: Verify pyproject version matches tag
+        env:
+          EXPECTED: ${{ steps.ref.outputs.version }}
+        run: |
+          ACTUAL=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Error: pyproject.toml version ($ACTUAL) != tag version ($EXPECTED)"
+            exit 1
+          fi
+          echo "✓ Version verified: $ACTUAL"
 
       - name: Install uv
-        run: |
-          make uv-download
-
-      - name: Install dependencies
-        run: |
-          make venv
-          make install
+        run: make uv-download
 
       - name: Build package
         run: uv build
 
-      - name: Publish to PyPI
+      - name: Publish to PyPI (OIDC)
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
-        with:
-          user: __token__
-          password: ${{ secrets.PYPI_TOKEN }}
+        # No user/password — trusted publishing via id-token
