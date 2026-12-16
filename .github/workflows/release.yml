@@ -1,12 +1,15 @@
 # Publishes orion-finance-sdk-py to PyPI via trusted publishing (OIDC).
 #
 # Paths:
-#   release / workflow_call  → check out RELEASE_TAG/CALL_TAG unchanged, align, build, publish
-#   workflow_dispatch (new)  → branch bump+commit+tag as v<version>, align, build, publish
-#   workflow_dispatch (tag exists) → recovery on v<version>, align, build, publish
+#   release / workflow_call / dispatch-on-tag → prepare sets publish=true; publish job builds that tag
+#   workflow_dispatch on a branch (new version) → bump+tag, then re-dispatch publish on the tag
+#   workflow_dispatch on a branch (tag exists) → re-dispatch publish on the tag (recovery)
+#
+# Manual bump/recovery never publish in the same run as the mutation: PyPI provenance OIDC
+# claims use the run's ref/sha, which do not change after git checkout -f.
 #
 # Tag lookup: only HTTP 404 → bump. Auth/rate-limit/5xx abort without changing release state.
-# Build runs after tag alignment so artifacts match the tagged commit.
+# Manual path rejects prerelease versions (no intentional pre-release publish support).
 #
 # Requires Trusted Publisher on PyPI: repo + release.yml + pypi-publish.
 # No PYPI_TOKEN.
@@ -24,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish (e.g. 2.3.3)"
+        description: "Stable version to publish (e.g. 2.3.3). Prereleases are rejected."
         required: true
         type: string
 
@@ -37,44 +40,42 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-latest
-    environment: pypi-publish
     permissions:
-      contents: write # bump path may commit + tag
-      id-token: write # OIDC → PyPI
+      contents: write # bump may commit + tag
+      actions: write # re-dispatch publish onto the tag ref
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      mode: ${{ steps.plan.outputs.mode }}
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
-      - name: Require a branch ref for manual runs
-        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'branch'
-        run: |
-          echo "Manual publishes must be dispatched from a branch, not a ${GITHUB_REF_TYPE}."
-          exit 1
-
-      - name: Plan version, mode, and checkout ref
+      - name: Plan version, mode, and whether this run publishes
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           CALL_TAG: ${{ inputs.tag }}
           INPUT_VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Stable semver only for manual dispatch (no prerelease / build metadata).
+          STABLE_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+          SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
           validate_semver() {
-            echo "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+            echo "$1" | grep -Eq "$SEMVER_RE"
+          }
+          validate_stable() {
+            echo "$1" | grep -Eq "$STABLE_RE"
           }
 
           # Prefer nonempty CALL_TAG: reusable workflows keep the caller's event name.
           if [ -n "${CALL_TAG:-}" ]; then
             GIT_TAG="${CALL_TAG}"
-          elif [ "$EVENT_NAME" = "release" ]; then
-            GIT_TAG="${RELEASE_TAG}"
-          else
-            GIT_TAG=""
-          fi
-
-          if [ -n "$GIT_TAG" ]; then
-            # Checkout/align use the supplied tag unchanged; only version is normalized.
             VERSION="${GIT_TAG}"
             VERSION="${VERSION//$'\n'/}"
             VERSION="${VERSION//$'\r'/}"
@@ -86,22 +87,55 @@ jobs:
             echo "version=$VERSION" >> "$GITHUB_OUTPUT"
             echo "tag=${GIT_TAG}" >> "$GITHUB_OUTPUT"
             echo "mode=tag" >> "$GITHUB_OUTPUT"
-            echo "ref=refs/tags/${GIT_TAG}" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
+          if [ "$EVENT_NAME" = "release" ]; then
+            GIT_TAG="${RELEASE_TAG}"
+            VERSION="${GIT_TAG}"
+            VERSION="${VERSION//$'\n'/}"
+            VERSION="${VERSION//$'\r'/}"
+            VERSION="${VERSION#v}"
+            if ! validate_semver "$VERSION"; then
+              echo "Error: invalid version derived from tag ${GIT_TAG}: $VERSION"
+              exit 1
+            fi
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "tag=${GIT_TAG}" >> "$GITHUB_OUTPUT"
+            echo "mode=tag" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # workflow_dispatch
           VERSION="${INPUT_VERSION}"
           VERSION="${VERSION//$'\n'/}"
           VERSION="${VERSION//$'\r'/}"
           VERSION="${VERSION#v}"
-          if ! validate_semver "$VERSION"; then
-            echo "Error: invalid version format: $VERSION"
+          if ! validate_stable "$VERSION"; then
+            echo "Error: manual releases require a stable X.Y.Z version (prereleases are not supported)."
             exit 1
           fi
-
           TAG="v${VERSION}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          # Dispatch already on the tag → publish in this run (OIDC ref/sha match the package).
+          if [ "$REF_TYPE" = "tag" ]; then
+            if [ "$REF_NAME" != "$TAG" ]; then
+              echo "Error: dispatched on tag ${REF_NAME} but version input maps to ${TAG}"
+              exit 1
+            fi
+            echo "mode=tag" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$REF_TYPE" != "branch" ]; then
+            echo "Manual publishes must be dispatched from a branch or the release tag, not a ${REF_TYPE}."
+            exit 1
+          fi
 
           HTTP_CODE=$(curl -sS -o /tmp/tag-ref.json -w "%{http_code}" \
             -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -112,13 +146,13 @@ jobs:
           case "$HTTP_CODE" in
             200)
               echo "mode=recovery" >> "$GITHUB_OUTPUT"
-              echo "ref=refs/tags/${TAG}" >> "$GITHUB_OUTPUT"
-              echo "Tag ${TAG} exists — recovery checkout of that tag."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              echo "Tag ${TAG} exists — will re-dispatch publish on that tag."
               ;;
             404)
               echo "mode=bump" >> "$GITHUB_OUTPUT"
-              echo "ref=${GITHUB_REF}" >> "$GITHUB_OUTPUT"
-              echo "Tag ${TAG} missing — branch bump-and-tag path."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              echo "Tag ${TAG} missing — will bump, tag, then re-dispatch publish."
               ;;
             *)
               echo "Tag lookup failed with HTTP ${HTTP_CODE}; not changing release state." >&2
@@ -127,14 +161,16 @@ jobs:
               ;;
           esac
 
-      - name: Checkout code
+      - name: Checkout branch for bump
+        if: github.event_name == 'workflow_dispatch' && steps.plan.outputs.mode == 'bump'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.plan.outputs.ref }}
+          ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.12 (bump)
+        if: github.event_name == 'workflow_dispatch' && steps.plan.outputs.mode == 'bump'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -163,6 +199,7 @@ jobs:
           "
 
       - name: Verify pyproject version matches planned version
+        if: github.event_name == 'workflow_dispatch' && steps.plan.outputs.mode == 'bump'
         env:
           EXPECTED: ${{ steps.plan.outputs.version }}
         run: |
@@ -171,7 +208,7 @@ jobs:
             echo "Error: pyproject.toml version ($ACTUAL) != planned ($EXPECTED)"
             exit 1
           fi
-          echo "✓ Version verified: $ACTUAL (mode=${{ steps.plan.outputs.mode }})"
+          echo "✓ Version verified before commit: $ACTUAL"
 
       - name: Commit bump and create tag (new version only)
         if: github.event_name == 'workflow_dispatch' && steps.plan.outputs.mode == 'bump'
@@ -205,29 +242,63 @@ jobs:
           fi
 
           if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-            echo "Tag ${TAG} already exists; will publish from that tag's commit."
+            echo "Tag ${TAG} already exists; will re-dispatch publish on that tag."
           else
             git tag "$TAG"
             git push origin "refs/tags/${TAG}"
             echo "Created tag ${TAG}."
           fi
 
-      - name: Align HEAD with release tag commit
+      - name: Re-dispatch publish on the release tag
+        if: steps.plan.outputs.publish != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.plan.outputs.tag }}
-          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
         run: |
           set -euo pipefail
-          git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
-          TAG_COMMIT=$(git rev-list -n 1 "refs/tags/${TAG}")
-          HEAD_COMMIT=$(git rev-parse HEAD)
-          if [ "$TAG_COMMIT" = "$HEAD_COMMIT" ]; then
-            echo "HEAD matches ${TAG} (${TAG_COMMIT})."
-          else
-            echo "HEAD (${HEAD_COMMIT}) != ${TAG} (${TAG_COMMIT}); checking out tag commit for publish."
-            git checkout -f "$TAG_COMMIT"
+          echo "Starting a new publish run on ${TAG} so OIDC provenance matches the tagged commit."
+          gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" -f "version=${VERSION}"
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi-publish
+    permissions:
+      contents: read
+      id-token: write # OIDC → PyPI
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Verify pyproject version matches planned version
+        env:
+          EXPECTED: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ACTUAL=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Error: pyproject.toml version ($ACTUAL) != planned ($EXPECTED) on ${TAG}"
+            exit 1
           fi
+          HEAD_COMMIT=$(git rev-parse HEAD)
+          TAG_COMMIT=$(git rev-list -n 1 "refs/tags/${TAG}" 2>/dev/null || git rev-list -n 1 "${TAG}")
+          if [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "Error: HEAD (${HEAD_COMMIT}) != ${TAG} (${TAG_COMMIT})"
+            exit 1
+          fi
+          echo "✓ Version verified on aligned tag ${TAG}: $ACTUAL"
 
       - name: Install uv
         run: make uv-download
@@ -238,7 +309,7 @@ jobs:
       - name: Check if version already on PyPI
         id: pypi
         env:
-          VERSION: ${{ steps.plan.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           HTTP_CODE=$(curl -sS -o /tmp/pypi-version.json -w "%{http_code}" \

@@ -29,6 +29,8 @@ jobs:
   publish:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
+    # Called release.yml publish job only needs read + OIDC. Bump/tag writes happen
+    # only on workflow_dispatch prepare (direct runs), never via this call path.
     permissions:
       contents: read
       id-token: write
