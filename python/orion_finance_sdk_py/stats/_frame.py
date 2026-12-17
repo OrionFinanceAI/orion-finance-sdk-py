@@ -7,6 +7,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from orion_finance_sdk_py.stats.constants import MIN_DAILY_SPACING_SECONDS
+
 
 def as_dataframe(
     data: pd.Series | pd.DataFrame, *, default_name: str = "asset"
@@ -29,22 +31,37 @@ def require_datetime_index(frame: pd.DataFrame) -> pd.DatetimeIndex:
 
 
 def gap_boundary_mask(index: pd.Index) -> np.ndarray[Any, np.dtype[np.bool_]]:
-    """Mark rows whose calendar gap from the previous observation exceeds 1 day."""
+    """Mark rows that are not one day after the previous observation.
+
+    A row is masked when its calendar gap from the previous observation exceeds
+    1 day, or when it follows the previous observation by less than
+    ``MIN_DAILY_SPACING_SECONDS`` (a sub-daily stub, such as the end-of-range
+    sample appended by ``share_price_history`` / ``price_history``).
+    """
     n = len(index)
     mask = np.zeros(n, dtype=bool)
     if n == 0:
         return mask
     di = pd.DatetimeIndex(pd.to_datetime(index, utc=True)).as_unit("ns")
-    days = di.asi8 // 86_400_000_000_000
-    mask[1:] = np.diff(days) > 1
+    ns = di.asi8
+    days = ns // 86_400_000_000_000
+    elapsed_s = np.diff(ns) / 1_000_000_000
+    mask[1:] = (np.diff(days) > 1) | (elapsed_s < MIN_DAILY_SPACING_SECONDS)
     return mask
 
 
 def mask_gap_boundary_returns(returns: pd.DataFrame) -> pd.DataFrame:
-    """Set gap-boundary rows to NaN so multi-day jumps are not treated as daily."""
+    """Set gap-boundary and sub-daily stub rows to NaN so only daily returns remain."""
     idx = require_datetime_index(returns)
     if not idx.is_monotonic_increasing:
         raise ValueError("return panels must have a monotonically increasing index")
+    if len(idx) >= 3:
+        spacing_s = float(np.median(np.diff(idx.as_unit("ns").asi8))) / 1e9
+        if spacing_s < MIN_DAILY_SPACING_SECONDS:
+            raise ValueError(
+                "return panels must be daily; median spacing is "
+                f"{spacing_s / 3600:.2f}h"
+            )
     out = returns.copy()
     out.loc[gap_boundary_mask(idx)] = np.nan
     return out
