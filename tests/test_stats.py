@@ -157,6 +157,56 @@ def test_gap_boundary_return_dropped() -> None:
     assert naive_m.sasr != pytest.approx(gappy_m.sasr)
 
 
+@pytest.mark.parametrize("stub", [pd.Timedelta(seconds=12), pd.Timedelta(hours=16)])
+def test_sub_daily_stub_return_dropped(stub: pd.Timedelta) -> None:
+    """An end-of-range sample less than a day after the last one is not a daily return.
+
+    ``share_price_history`` / ``price_history`` append the end block when the last
+    daily step does not land on it, so the final interval can be seconds or hours.
+    """
+    rng = np.random.default_rng(7)
+    daily = pd.date_range("2024-01-01 15:59:24", periods=60, freq="D", tz="UTC")
+    idx = daily.append(pd.DatetimeIndex([daily[-1] + stub]))
+    prices = pd.Series(
+        100.0 * np.cumprod(1.0 + rng.normal(0.001, 0.01, len(idx))),
+        index=idx,
+        name="vault",
+    )
+    rs = ReturnSeries.from_prices(prices)
+    kept = rs.returns["vault"].dropna()
+    assert idx[-1] not in kept.index
+    assert len(kept) == len(daily) - 1
+    daily_only = ReturnSeries.from_prices(prices.iloc[:-1])
+    assert ranking_metrics(rs, RFR)["vault"].sasr == pytest.approx(
+        ranking_metrics(daily_only, RFR)["vault"].sasr
+    )
+    # Path stats still use the stub price.
+    row = measures.summary(rs, RFR).loc["vault"]
+    assert row["total_return"] == pytest.approx(prices.iloc[-1] / prices.iloc[0] - 1)
+
+
+def test_gap_boundary_mask_keeps_jittered_daily_spacing() -> None:
+    """Block-time jitter and 23h DST days stay daily; same-day repeats do not."""
+    idx = pd.to_datetime(
+        [
+            "2024-03-29 00:00:00",
+            "2024-03-29 23:59:48",
+            "2024-03-30 23:00:00",
+            "2024-03-31 22:00:00",
+            "2024-03-31 22:00:12",
+        ],
+        utc=True,
+    )
+    assert gap_boundary_mask(idx).tolist() == [False, False, False, False, True]
+
+
+def test_intraday_panel_rejected() -> None:
+    """Hourly data is rejected instead of being masked to all-NaN."""
+    idx = pd.date_range("2024-01-01", periods=48, freq="h", tz="UTC")
+    with pytest.raises(ValueError, match="must be daily"):
+        ReturnSeries.from_returns(pd.Series(0.001, index=idx, name="a"))
+
+
 def test_from_price_history_panel() -> None:
     """Adapter history dicts become a labeled UTC price panel."""
     series = [
