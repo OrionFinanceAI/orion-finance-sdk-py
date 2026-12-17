@@ -1,29 +1,25 @@
 # Publishes orion-finance-sdk-py to PyPI via trusted publishing (OIDC).
 #
 # Paths:
-#   release / workflow_call / dispatch-on-tag → prepare sets publish=true; publish job builds that tag
-#   workflow_dispatch on a branch (new version) → bump+tag, then re-dispatch publish on the tag
-#   workflow_dispatch on a branch (tag exists) → re-dispatch publish on the tag (recovery)
+#   release / dispatch-on-tag → prepare sets publish=true; publish job builds that tag
+#   workflow_dispatch on main (new version) → bump+tag, then re-dispatch publish on the tag
+#   workflow_dispatch on main (tag exists) → re-dispatch publish on the tag (recovery)
+#
+# release-please starts publish by dispatching this workflow on the tag (not workflow_call),
+# so PyPI Trusted Publisher stays registered as: this repo + release.yml + pypi-publish.
 #
 # Manual bump/recovery never publish in the same run as the mutation: PyPI provenance OIDC
 # claims use the run's ref/sha, which do not change after git checkout -f.
 #
 # Tag lookup: only HTTP 404 → bump. Auth/rate-limit/5xx abort without changing release state.
-# Manual path rejects prerelease versions (no intentional pre-release publish support).
+# All paths reject prerelease versions (no intentional pre-release publish support).
 #
-# Requires Trusted Publisher on PyPI: repo + release.yml + pypi-publish.
 # No PYPI_TOKEN.
 name: release
 
 on:
   release:
     types: [published]
-  workflow_call:
-    inputs:
-      tag:
-        description: "Git tag to publish (e.g. v2.3.3)"
-        required: true
-        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -58,38 +54,15 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-          CALL_TAG: ${{ inputs.tag }}
           INPUT_VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Stable semver only for manual dispatch (no prerelease / build metadata).
+          # Stable X.Y.Z only — prereleases are rejected.
           STABLE_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
-          SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
-          validate_semver() {
-            echo "$1" | grep -Eq "$SEMVER_RE"
-          }
           validate_stable() {
             echo "$1" | grep -Eq "$STABLE_RE"
           }
-
-          # Prefer nonempty CALL_TAG: reusable workflows keep the caller's event name.
-          if [ -n "${CALL_TAG:-}" ]; then
-            GIT_TAG="${CALL_TAG}"
-            VERSION="${GIT_TAG}"
-            VERSION="${VERSION//$'\n'/}"
-            VERSION="${VERSION//$'\r'/}"
-            VERSION="${VERSION#v}"
-            if ! validate_semver "$VERSION"; then
-              echo "Error: invalid version derived from tag ${GIT_TAG}: $VERSION"
-              exit 1
-            fi
-            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-            echo "tag=${GIT_TAG}" >> "$GITHUB_OUTPUT"
-            echo "mode=tag" >> "$GITHUB_OUTPUT"
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
 
           if [ "$EVENT_NAME" = "release" ]; then
             GIT_TAG="${RELEASE_TAG}"
@@ -97,8 +70,8 @@ jobs:
             VERSION="${VERSION//$'\n'/}"
             VERSION="${VERSION//$'\r'/}"
             VERSION="${VERSION#v}"
-            if ! validate_semver "$VERSION"; then
-              echo "Error: invalid version derived from tag ${GIT_TAG}: $VERSION"
+            if ! validate_stable "$VERSION"; then
+              echo "Error: releases require a stable X.Y.Z version (prereleases are not supported): $VERSION"
               exit 1
             fi
             echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -133,7 +106,11 @@ jobs:
           fi
 
           if [ "$REF_TYPE" != "branch" ]; then
-            echo "Manual publishes must be dispatched from a branch or the release tag, not a ${REF_TYPE}."
+            echo "Manual publishes must be dispatched from main or the release tag, not a ${REF_TYPE}."
+            exit 1
+          fi
+          if [ "$REF_NAME" != "main" ]; then
+            echo "Manual branch publishes must be dispatched from main (got ${REF_NAME})."
             exit 1
           fi
 
