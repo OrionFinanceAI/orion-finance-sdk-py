@@ -56,7 +56,11 @@ def mask_gap_boundary_returns(returns: pd.DataFrame) -> pd.DataFrame:
     if not idx.is_monotonic_increasing:
         raise ValueError("return panels must have a monotonically increasing index")
     if len(idx) >= 3:
-        spacing_s = float(np.median(np.diff(idx.as_unit("ns").asi8))) / 1e9
+        diffs_s = np.diff(idx.as_unit("ns").asi8) / 1e9
+        # A short terminal stub must not pull median spacing into the intraday range.
+        if diffs_s[-1] < MIN_DAILY_SPACING_SECONDS:
+            diffs_s = diffs_s[:-1]
+        spacing_s = float(np.median(diffs_s)) if len(diffs_s) else 0.0
         if spacing_s < MIN_DAILY_SPACING_SECONDS:
             raise ValueError(
                 "return panels must be daily; median spacing is "

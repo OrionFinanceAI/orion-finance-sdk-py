@@ -207,6 +207,23 @@ def test_intraday_panel_rejected() -> None:
         ReturnSeries.from_returns(pd.Series(0.001, index=idx, name="a"))
 
 
+def test_short_terminal_stub_does_not_reclassify_daily_panel() -> None:
+    """A 12s end stub on a two-day panel stays daily; the stub return is masked."""
+    idx = pd.to_datetime(
+        [
+            "2024-01-01 15:59:24",
+            "2024-01-02 15:59:24",
+            "2024-01-02 15:59:36",
+        ],
+        utc=True,
+    )
+    rs = ReturnSeries.from_returns(pd.Series([0.01, 0.02, 0.003], index=idx, name="a"))
+    kept = rs.returns["a"].dropna()
+    assert list(kept.index) == [idx[0], idx[1]]
+    assert kept.iloc[0] == pytest.approx(0.01)
+    assert kept.iloc[1] == pytest.approx(0.02)
+
+
 def test_from_price_history_panel() -> None:
     """Adapter history dicts become a labeled UTC price panel."""
     series = [
