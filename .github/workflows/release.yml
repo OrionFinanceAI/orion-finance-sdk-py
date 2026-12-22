@@ -275,38 +275,50 @@ jobs:
             echo "Error: HEAD (${HEAD_COMMIT}) != ${TAG} (${TAG_COMMIT})"
             exit 1
           fi
-          echo "✓ Version verified on aligned tag ${TAG}: $ACTUAL"
+          echo "✓ Version verified on aligned tag ${TAG}: $ACTUAL (${HEAD_COMMIT})"
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+
+      - name: Cache Python packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .venv
+          key: ${{ runner.os }}-python-${{ hashFiles('**/requirements.txt', '**/pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-python-
 
       - name: Install uv
         run: make uv-download
 
+      - name: Install dependencies
+        run: |
+          make venv
+          uv sync --frozen --extra dev --extra docs
+          make install
+
+      - name: Run docstrings checks
+        run: make docstyle
+
+      - name: Run type checker (ty)
+        run: make typecheck
+
+      - name: Build documentation (dry run)
+        run: make docs
+
+      - name: Run tests
+        env:
+          ALCHEMY_API_KEY: ${{ secrets.WEB3_ALCHEMY_API_KEY }}
+          WEB3_ALCHEMY_API_KEY: ${{ secrets.WEB3_ALCHEMY_API_KEY }}
+          WEB3_ETHEREUM_SEPOLIA_ALCHEMY_API_KEY: ${{ secrets.WEB3_ALCHEMY_API_KEY }}
+        run: make test
+
       - name: Build package
         run: uv build
 
-      - name: Check if version already on PyPI
-        id: pypi
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          HTTP_CODE=$(curl -sS -o /tmp/pypi-version.json -w "%{http_code}" \
-            "https://pypi.org/pypi/orion-finance-sdk-py/${VERSION}/json")
-          case "$HTTP_CODE" in
-            200)
-              echo "orion-finance-sdk-py@${VERSION} already on PyPI; skipping publish."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              ;;
-            404)
-              echo "skip=false" >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "PyPI version lookup failed with HTTP ${HTTP_CODE}" >&2
-              cat /tmp/pypi-version.json >&2 || true
-              exit 1
-              ;;
-          esac
-
       - name: Upload to PyPI
-        if: steps.pypi.outputs.skip != 'true'
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        with:
+          # File-level skip: recover partial uploads (wheel without sdist or vice versa).
+          skip-existing: true
         # No user/password — trusted publishing via id-token
