@@ -224,6 +224,16 @@ def test_short_terminal_stub_does_not_reclassify_daily_panel() -> None:
     assert kept.iloc[1] == pytest.approx(0.02)
 
 
+def test_long_gap_does_not_hide_intraday_panel() -> None:
+    """A 40h gap plus hourly steps is still intraday after dropping the last stub."""
+    t0 = pd.Timestamp("2024-01-01 00:00:00", tz="UTC")
+    idx = pd.DatetimeIndex(
+        [t0, t0 + pd.Timedelta(hours=40), t0 + pd.Timedelta(hours=41), t0 + pd.Timedelta(hours=42)]
+    )
+    with pytest.raises(ValueError, match="must be daily"):
+        ReturnSeries.from_returns(pd.Series([0.01, 0.02, 0.03, 0.04], index=idx, name="a"))
+
+
 def test_from_price_history_panel() -> None:
     """Adapter history dicts become a labeled UTC price panel."""
     series = [
