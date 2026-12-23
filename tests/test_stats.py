@@ -234,6 +234,60 @@ def test_long_gap_does_not_hide_intraday_panel() -> None:
         ReturnSeries.from_returns(pd.Series([0.01, 0.02, 0.03, 0.04], index=idx, name="a"))
 
 
+def test_sibling_column_timestamps_do_not_reject_or_mask_daily_returns() -> None:
+    """Staggered daily columns keep their own returns on the union index."""
+    idx = pd.to_datetime(
+        [
+            "2024-01-01 00:00:00",
+            "2024-01-01 12:00:00",
+            "2024-01-02 00:00:00",
+            "2024-01-02 12:00:00",
+            "2024-01-03 00:00:00",
+            "2024-01-03 12:00:00",
+        ],
+        utc=True,
+    )
+    frame = pd.DataFrame(
+        {
+            "midnight": [0.01, float("nan"), 0.02, float("nan"), 0.03, float("nan")],
+            "noon": [float("nan"), 0.04, float("nan"), 0.05, float("nan"), 0.06],
+        },
+        index=idx,
+    )
+    rs = ReturnSeries.from_returns(frame)
+    assert rs.returns["midnight"].dropna().tolist() == pytest.approx([0.01, 0.02, 0.03])
+    assert rs.returns["noon"].dropna().tolist() == pytest.approx([0.04, 0.05, 0.06])
+
+
+def test_column_hole_masks_the_multi_day_jump() -> None:
+    """A NaN hole is a gap for that column even if the shared index is daily."""
+    idx = pd.to_datetime(
+        ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"],
+        utc=True,
+    )
+    frame = pd.DataFrame(
+        {"a": [0.01, 0.02, 0.03, 0.04], "b": [0.01, float("nan"), 0.03, 0.04]},
+        index=idx,
+    )
+    rs = ReturnSeries.from_returns(frame)
+    assert pd.isna(rs.returns.loc[idx[2], "b"])
+    assert rs.returns.loc[idx[2], "a"] == pytest.approx(0.03)
+
+
+def test_intraday_column_still_rejected_beside_daily_column() -> None:
+    """A genuinely sub-daily column is rejected even if a sibling column is daily."""
+    idx = pd.date_range("2024-01-01", periods=6, freq="12h", tz="UTC")
+    frame = pd.DataFrame(
+        {
+            "daily": [0.01, float("nan"), 0.02, float("nan"), 0.03, float("nan")],
+            "half": [0.01, 0.005, 0.02, 0.005, 0.03, 0.005],
+        },
+        index=idx,
+    )
+    with pytest.raises(ValueError, match="must be daily"):
+        ReturnSeries.from_returns(frame)
+
+
 def test_from_price_history_panel() -> None:
     """Adapter history dicts become a labeled UTC price panel."""
     series = [
