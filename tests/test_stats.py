@@ -157,6 +157,248 @@ def test_gap_boundary_return_dropped() -> None:
     assert naive_m.sasr != pytest.approx(gappy_m.sasr)
 
 
+@pytest.mark.parametrize("stub", [pd.Timedelta(seconds=12), pd.Timedelta(hours=16)])
+def test_sub_daily_stub_return_dropped(stub: pd.Timedelta) -> None:
+    """An end-of-range sample less than a day after the last one is not a daily return.
+
+    ``share_price_history`` / ``price_history`` append the end block when the last
+    daily step does not land on it, so the final interval can be seconds or hours.
+    """
+    rng = np.random.default_rng(7)
+    daily = pd.date_range("2024-01-01 15:59:24", periods=60, freq="D", tz="UTC")
+    idx = daily.append(pd.DatetimeIndex([daily[-1] + stub]))
+    prices = pd.Series(
+        100.0 * np.cumprod(1.0 + rng.normal(0.001, 0.01, len(idx))),
+        index=idx,
+        name="vault",
+    )
+    rs = ReturnSeries.from_prices(prices)
+    kept = rs.returns["vault"].dropna()
+    assert idx[-1] not in kept.index
+    assert len(kept) == len(daily) - 1
+    daily_only = ReturnSeries.from_prices(prices.iloc[:-1])
+    assert ranking_metrics(rs, RFR)["vault"].sasr == pytest.approx(
+        ranking_metrics(daily_only, RFR)["vault"].sasr
+    )
+    # Path stats still use the stub price.
+    row = measures.summary(rs, RFR).loc["vault"]
+    assert row["total_return"] == pytest.approx(prices.iloc[-1] / prices.iloc[0] - 1)
+
+
+def test_gap_boundary_mask_keeps_jittered_daily_spacing() -> None:
+    """Block-time jitter and 23h DST days stay daily; same-day repeats do not."""
+    idx = pd.to_datetime(
+        [
+            "2024-03-29 00:00:00",
+            "2024-03-29 23:59:48",
+            "2024-03-30 23:00:00",
+            "2024-03-31 22:00:00",
+            "2024-03-31 22:00:12",
+        ],
+        utc=True,
+    )
+    assert gap_boundary_mask(idx).tolist() == [False, False, False, False, True]
+
+
+def test_intraday_panel_rejected() -> None:
+    """Hourly data is rejected instead of being masked to all-NaN."""
+    idx = pd.date_range("2024-01-01", periods=48, freq="h", tz="UTC")
+    with pytest.raises(ValueError, match="must be daily"):
+        ReturnSeries.from_returns(pd.Series(0.001, index=idx, name="a"))
+
+
+def test_short_terminal_stub_does_not_reclassify_daily_panel() -> None:
+    """A 12s end stub on a two-day panel stays daily; the stub return is masked."""
+    idx = pd.to_datetime(
+        [
+            "2024-01-01 15:59:24",
+            "2024-01-02 15:59:24",
+            "2024-01-02 15:59:36",
+        ],
+        utc=True,
+    )
+    rs = ReturnSeries.from_returns(pd.Series([0.01, 0.02, 0.003], index=idx, name="a"))
+    kept = rs.returns["a"].dropna()
+    assert list(kept.index) == [idx[0], idx[1]]
+    assert kept.iloc[0] == pytest.approx(0.01)
+    assert kept.iloc[1] == pytest.approx(0.02)
+
+
+def test_long_gap_does_not_hide_intraday_panel() -> None:
+    """A 40h gap plus hourly steps is still intraday after dropping the last stub."""
+    t0 = pd.Timestamp("2024-01-01 00:00:00", tz="UTC")
+    idx = pd.DatetimeIndex(
+        [
+            t0,
+            t0 + pd.Timedelta(hours=40),
+            t0 + pd.Timedelta(hours=41),
+            t0 + pd.Timedelta(hours=42),
+        ]
+    )
+    with pytest.raises(ValueError, match="must be daily"):
+        ReturnSeries.from_returns(
+            pd.Series([0.01, 0.02, 0.03, 0.04], index=idx, name="a")
+        )
+
+
+def test_sibling_column_timestamps_do_not_reject_or_mask_daily_returns() -> None:
+    """Staggered daily columns keep their own returns on the union index."""
+    idx = pd.to_datetime(
+        [
+            "2024-01-01 00:00:00",
+            "2024-01-01 12:00:00",
+            "2024-01-02 00:00:00",
+            "2024-01-02 12:00:00",
+            "2024-01-03 00:00:00",
+            "2024-01-03 12:00:00",
+        ],
+        utc=True,
+    )
+    frame = pd.DataFrame(
+        {
+            "midnight": [0.01, float("nan"), 0.02, float("nan"), 0.03, float("nan")],
+            "noon": [float("nan"), 0.04, float("nan"), 0.05, float("nan"), 0.06],
+        },
+        index=idx,
+    )
+    rs = ReturnSeries.from_returns(frame)
+    assert rs.returns["midnight"].dropna().tolist() == pytest.approx([0.01, 0.02, 0.03])
+    assert rs.returns["noon"].dropna().tolist() == pytest.approx([0.04, 0.05, 0.06])
+
+
+def test_column_hole_masks_the_multi_day_jump() -> None:
+    """A NaN hole is a gap for that column even if the shared index is daily."""
+    idx = pd.to_datetime(
+        ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"],
+        utc=True,
+    )
+    frame = pd.DataFrame(
+        {"a": [0.01, 0.02, 0.03, 0.04], "b": [0.01, float("nan"), 0.03, 0.04]},
+        index=idx,
+    )
+    rs = ReturnSeries.from_returns(frame)
+    assert pd.isna(rs.returns.loc[idx[2], "b"])
+    assert rs.returns.loc[idx[2], "a"] == pytest.approx(0.03)
+
+
+def test_from_prices_keeps_daily_return_after_missing_price() -> None:
+    """A missing price drops the jump into the next print, then daily returns resume."""
+    idx = pd.to_datetime(
+        [
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-03",
+            "2024-01-04",
+            "2024-01-05",
+            "2024-01-06",
+        ],
+        utc=True,
+    )
+    prices = pd.Series(
+        [100.0, 101.0, float("nan"), 103.0, 104.0, 105.0],
+        index=idx,
+        name="a",
+    )
+    rs = ReturnSeries.from_prices(prices)
+    assert rs.returns["a"].iloc[1] == pytest.approx(0.01)
+    assert pd.isna(rs.returns["a"].iloc[2])
+    assert pd.isna(rs.returns["a"].iloc[3])
+    assert rs.returns["a"].iloc[4] == pytest.approx(104.0 / 103.0 - 1.0)
+    assert rs.returns["a"].iloc[5] == pytest.approx(105.0 / 104.0 - 1.0)
+
+
+def test_from_prices_masks_return_spanning_infinite_price() -> None:
+    """An infinite price is missing, so the spanning return is dropped like a NaN hole."""
+    idx = pd.to_datetime(
+        ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"],
+        utc=True,
+    )
+    nan_rs = ReturnSeries.from_prices(
+        pd.Series([100.0, 101.0, float("nan"), 103.0, 104.0], index=idx, name="a")
+    )
+    inf_rs = ReturnSeries.from_prices(
+        pd.Series([100.0, 101.0, float("inf"), 103.0, 104.0], index=idx, name="a")
+    )
+    pd.testing.assert_series_equal(inf_rs.returns["a"], nan_rs.returns["a"])
+    assert inf_rs.prices is not None
+    assert pd.isna(inf_rs.prices["a"].iloc[2])
+    finite = ReturnSeries.from_prices(
+        pd.Series([100.0, 101.0, 102.0, 103.0, 104.0], index=idx, name="a")
+    )
+    assert finite.returns["a"].iloc[2] == pytest.approx(102.0 / 101.0 - 1.0)
+
+
+def test_from_returns_missing_return_still_masks_the_next_jump() -> None:
+    """Without source prices, a NaN return remains a hole for the following print."""
+    idx = pd.to_datetime(
+        ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"],
+        utc=True,
+    )
+    rs = ReturnSeries.from_returns(
+        pd.Series([0.01, float("nan"), 0.03, 0.04], index=idx, name="a")
+    )
+    assert pd.isna(rs.returns["a"].iloc[1])
+    assert pd.isna(rs.returns["a"].iloc[2])
+    assert rs.returns["a"].iloc[3] == pytest.approx(0.04)
+
+
+def test_duplicate_timestamp_masks_only_the_repeated_row() -> None:
+    """A repeated January 3 stamp drops the stub row and keeps the first print."""
+    idx = pd.DatetimeIndex(
+        ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-03", "2024-01-04"],
+        tz="UTC",
+    )
+    rs = ReturnSeries.from_returns(
+        pd.Series([0.01, 0.02, 0.03, 0.0001, 0.04], index=idx, name="a")
+    )
+    assert rs.returns["a"].iloc[2] == pytest.approx(0.03)
+    assert pd.isna(rs.returns["a"].iloc[3])
+    assert rs.returns["a"].iloc[4] == pytest.approx(0.04)
+
+
+def test_from_prices_staggered_daily_columns_keep_returns() -> None:
+    """Union-aligned daily prices still produce each column's daily returns."""
+    idx = pd.to_datetime(
+        [
+            "2024-01-01 00:00:00",
+            "2024-01-01 12:00:00",
+            "2024-01-02 00:00:00",
+            "2024-01-02 12:00:00",
+            "2024-01-03 00:00:00",
+            "2024-01-03 12:00:00",
+        ],
+        utc=True,
+    )
+    prices = pd.DataFrame(
+        {
+            "midnight": [100.0, float("nan"), 101.0, float("nan"), 102.0, float("nan")],
+            "noon": [float("nan"), 50.0, float("nan"), 51.0, float("nan"), 52.0],
+        },
+        index=idx,
+    )
+    rs = ReturnSeries.from_prices(prices)
+    assert rs.returns["midnight"].dropna().tolist() == pytest.approx(
+        [0.01, 102.0 / 101.0 - 1.0]
+    )
+    assert rs.returns["noon"].dropna().tolist() == pytest.approx(
+        [0.02, 52.0 / 51.0 - 1.0]
+    )
+
+
+def test_intraday_column_still_rejected_beside_daily_column() -> None:
+    """A genuinely sub-daily column is rejected even if a sibling column is daily."""
+    idx = pd.date_range("2024-01-01", periods=6, freq="12h", tz="UTC")
+    frame = pd.DataFrame(
+        {
+            "daily": [0.01, float("nan"), 0.02, float("nan"), 0.03, float("nan")],
+            "half": [0.01, 0.005, 0.02, 0.005, 0.03, 0.005],
+        },
+        index=idx,
+    )
+    with pytest.raises(ValueError, match="must be daily"):
+        ReturnSeries.from_returns(frame)
+
+
 def test_from_price_history_panel() -> None:
     """Adapter history dicts become a labeled UTC price panel."""
     series = [

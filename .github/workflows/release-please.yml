@@ -1,0 +1,47 @@
+# Opens/updates a Release PR from conventional commits on main.
+# Merging that PR creates the GitHub Release + tag. Publish is started here via
+# workflow_dispatch of release.yml on that tag (GITHUB_TOKEN-created releases do
+# not re-trigger release: published). Dispatching release.yml keeps PyPI Trusted
+# Publisher aligned with the registered workflow filename (not this caller).
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: release-please-${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # workflow_dispatch release.yml on the tag
+      contents: read
+    steps:
+      - name: Dispatch release.yml on the release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          echo "Dispatching release.yml on ${TAG} (Trusted Publisher: release.yml + pypi-publish)."
+          gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${TAG}" -f "version=${VERSION}"

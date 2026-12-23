@@ -12,6 +12,7 @@ from orion_finance_sdk_py.stats._frame import (
     mask_gap_boundary_returns,
     mask_nonpositive_prices,
     require_datetime_index,
+    simple_returns_from_prices,
 )
 from orion_finance_sdk_py.stats.constants import DEFAULT_PERIODS_PER_YEAR
 from orion_finance_sdk_py.stats.rfr import excess_returns as subtract_rfr
@@ -62,8 +63,8 @@ class ReturnSeries:
         """Build from a DatetimeIndex panel of strictly positive prices."""
         price_frame = mask_nonpositive_prices(as_dataframe(prices).astype(float))
         require_datetime_index(price_frame)
-        simple = price_frame.pct_change(fill_method=None)
-        contiguous = mask_gap_boundary_returns(simple)
+        simple = simple_returns_from_prices(price_frame)
+        contiguous = mask_gap_boundary_returns(simple, prices=price_frame)
         return cls(contiguous, prices=price_frame, periods_per_year=periods_per_year)
 
     @classmethod
