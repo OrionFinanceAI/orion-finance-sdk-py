@@ -85,21 +85,46 @@ def _require_daily_cadence(index: pd.Index, *, column: str | None = None) -> Non
         )
 
 
-def mask_gap_boundary_returns(returns: pd.DataFrame) -> pd.DataFrame:
+def simple_returns_from_prices(prices: pd.DataFrame) -> pd.DataFrame:
+    """Compute simple returns from each column's previous valid price."""
+    values = prices.to_numpy(dtype=float, copy=True)
+    out = np.full(values.shape, np.nan)
+    for col in range(values.shape[1]):
+        prev = np.nan
+        for row, price in enumerate(values[:, col]):
+            if not np.isfinite(price):
+                continue
+            if np.isfinite(prev) and prev != 0.0:
+                out[row, col] = price / prev - 1.0
+            prev = price
+    return pd.DataFrame(out, index=prices.index, columns=prices.columns)
+
+
+def mask_gap_boundary_returns(
+    returns: pd.DataFrame, *, prices: pd.DataFrame | None = None
+) -> pd.DataFrame:
     """Set gap-boundary and sub-daily stub rows to NaN so only daily returns remain."""
     idx = require_datetime_index(returns)
     if not idx.is_monotonic_increasing:
         raise ValueError("return panels must have a monotonically increasing index")
+    source = returns if prices is None else prices
+    if prices is not None:
+        if not source.index.equals(returns.index) or list(source.columns) != list(
+            returns.columns
+        ):
+            raise ValueError("price panels must align with the return panel")
+        require_datetime_index(source)
     out = returns.copy()
     out.loc[_calendar_day_gap_mask(idx)] = np.nan
-    for column in returns.columns:
-        observed = returns[column].dropna()
-        obs_idx = pd.DatetimeIndex(observed.index)
+    for col, column in enumerate(returns.columns):
+        positions = np.flatnonzero(source.iloc[:, col].notna().to_numpy())
+        obs_idx = idx.take(positions)
         _require_daily_cadence(obs_idx, column=str(column))
-        if len(obs_idx) == 0:
+        if len(positions) == 0:
             continue
-        col_mask = gap_boundary_mask(obs_idx)
-        out.loc[obs_idx[col_mask], column] = np.nan
+        flagged = positions[gap_boundary_mask(obs_idx)]
+        if len(flagged):
+            out.iloc[flagged, col] = np.nan
     return out
 
 

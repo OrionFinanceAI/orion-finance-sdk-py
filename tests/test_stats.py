@@ -228,10 +228,17 @@ def test_long_gap_does_not_hide_intraday_panel() -> None:
     """A 40h gap plus hourly steps is still intraday after dropping the last stub."""
     t0 = pd.Timestamp("2024-01-01 00:00:00", tz="UTC")
     idx = pd.DatetimeIndex(
-        [t0, t0 + pd.Timedelta(hours=40), t0 + pd.Timedelta(hours=41), t0 + pd.Timedelta(hours=42)]
+        [
+            t0,
+            t0 + pd.Timedelta(hours=40),
+            t0 + pd.Timedelta(hours=41),
+            t0 + pd.Timedelta(hours=42),
+        ]
     )
     with pytest.raises(ValueError, match="must be daily"):
-        ReturnSeries.from_returns(pd.Series([0.01, 0.02, 0.03, 0.04], index=idx, name="a"))
+        ReturnSeries.from_returns(
+            pd.Series([0.01, 0.02, 0.03, 0.04], index=idx, name="a")
+        )
 
 
 def test_sibling_column_timestamps_do_not_reject_or_mask_daily_returns() -> None:
@@ -272,6 +279,89 @@ def test_column_hole_masks_the_multi_day_jump() -> None:
     rs = ReturnSeries.from_returns(frame)
     assert pd.isna(rs.returns.loc[idx[2], "b"])
     assert rs.returns.loc[idx[2], "a"] == pytest.approx(0.03)
+
+
+def test_from_prices_keeps_daily_return_after_missing_price() -> None:
+    """A missing price drops the jump into the next print, then daily returns resume."""
+    idx = pd.to_datetime(
+        [
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-03",
+            "2024-01-04",
+            "2024-01-05",
+            "2024-01-06",
+        ],
+        utc=True,
+    )
+    prices = pd.Series(
+        [100.0, 101.0, float("nan"), 103.0, 104.0, 105.0],
+        index=idx,
+        name="a",
+    )
+    rs = ReturnSeries.from_prices(prices)
+    assert rs.returns["a"].iloc[1] == pytest.approx(0.01)
+    assert pd.isna(rs.returns["a"].iloc[2])
+    assert pd.isna(rs.returns["a"].iloc[3])
+    assert rs.returns["a"].iloc[4] == pytest.approx(104.0 / 103.0 - 1.0)
+    assert rs.returns["a"].iloc[5] == pytest.approx(105.0 / 104.0 - 1.0)
+
+
+def test_from_returns_missing_return_still_masks_the_next_jump() -> None:
+    """Without source prices, a NaN return remains a hole for the following print."""
+    idx = pd.to_datetime(
+        ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"],
+        utc=True,
+    )
+    rs = ReturnSeries.from_returns(
+        pd.Series([0.01, float("nan"), 0.03, 0.04], index=idx, name="a")
+    )
+    assert pd.isna(rs.returns["a"].iloc[1])
+    assert pd.isna(rs.returns["a"].iloc[2])
+    assert rs.returns["a"].iloc[3] == pytest.approx(0.04)
+
+
+def test_duplicate_timestamp_masks_only_the_repeated_row() -> None:
+    """A repeated January 3 stamp drops the stub row and keeps the first print."""
+    idx = pd.DatetimeIndex(
+        ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-03", "2024-01-04"],
+        tz="UTC",
+    )
+    rs = ReturnSeries.from_returns(
+        pd.Series([0.01, 0.02, 0.03, 0.0001, 0.04], index=idx, name="a")
+    )
+    assert rs.returns["a"].iloc[2] == pytest.approx(0.03)
+    assert pd.isna(rs.returns["a"].iloc[3])
+    assert rs.returns["a"].iloc[4] == pytest.approx(0.04)
+
+
+def test_from_prices_staggered_daily_columns_keep_returns() -> None:
+    """Union-aligned daily prices still produce each column's daily returns."""
+    idx = pd.to_datetime(
+        [
+            "2024-01-01 00:00:00",
+            "2024-01-01 12:00:00",
+            "2024-01-02 00:00:00",
+            "2024-01-02 12:00:00",
+            "2024-01-03 00:00:00",
+            "2024-01-03 12:00:00",
+        ],
+        utc=True,
+    )
+    prices = pd.DataFrame(
+        {
+            "midnight": [100.0, float("nan"), 101.0, float("nan"), 102.0, float("nan")],
+            "noon": [float("nan"), 50.0, float("nan"), 51.0, float("nan"), 52.0],
+        },
+        index=idx,
+    )
+    rs = ReturnSeries.from_prices(prices)
+    assert rs.returns["midnight"].dropna().tolist() == pytest.approx(
+        [0.01, 102.0 / 101.0 - 1.0]
+    )
+    assert rs.returns["noon"].dropna().tolist() == pytest.approx(
+        [0.02, 52.0 / 51.0 - 1.0]
+    )
 
 
 def test_intraday_column_still_rejected_beside_daily_column() -> None:
