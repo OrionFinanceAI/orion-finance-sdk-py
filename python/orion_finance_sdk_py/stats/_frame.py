@@ -129,6 +129,7 @@ def mask_gap_boundary_returns(
 
 
 def mask_nonpositive_prices(prices: pd.DataFrame) -> pd.DataFrame:
-    """Replace non-positive prices with NaN."""
+    """Replace non-positive and non-finite prices with NaN."""
     out = prices.copy()
-    return out.mask(out <= 0)
+    values = out.to_numpy(dtype=float)
+    return out.mask(~np.isfinite(values) | (values <= 0))

@@ -307,6 +307,27 @@ def test_from_prices_keeps_daily_return_after_missing_price() -> None:
     assert rs.returns["a"].iloc[5] == pytest.approx(105.0 / 104.0 - 1.0)
 
 
+def test_from_prices_masks_return_spanning_infinite_price() -> None:
+    """An infinite price is missing, so the spanning return is dropped like a NaN hole."""
+    idx = pd.to_datetime(
+        ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"],
+        utc=True,
+    )
+    nan_rs = ReturnSeries.from_prices(
+        pd.Series([100.0, 101.0, float("nan"), 103.0, 104.0], index=idx, name="a")
+    )
+    inf_rs = ReturnSeries.from_prices(
+        pd.Series([100.0, 101.0, float("inf"), 103.0, 104.0], index=idx, name="a")
+    )
+    pd.testing.assert_series_equal(inf_rs.returns["a"], nan_rs.returns["a"])
+    assert inf_rs.prices is not None
+    assert pd.isna(inf_rs.prices["a"].iloc[2])
+    finite = ReturnSeries.from_prices(
+        pd.Series([100.0, 101.0, 102.0, 103.0, 104.0], index=idx, name="a")
+    )
+    assert finite.returns["a"].iloc[2] == pytest.approx(102.0 / 101.0 - 1.0)
+
+
 def test_from_returns_missing_return_still_masks_the_next_jump() -> None:
     """Without source prices, a NaN return remains a hole for the following print."""
     idx = pd.to_datetime(
