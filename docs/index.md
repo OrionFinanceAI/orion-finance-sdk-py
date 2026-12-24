@@ -416,6 +416,8 @@ series = registry.price_history(start=start, end=end)
 
 For long series, set a dedicated `SEPOLIA_RPC_URL` / `MAINNET_RPC_URL` - public endpoints are rate-limited.
 
+Investors can start from [`notebooks/investor_analytics.ipynb`](https://github.com/OrionFinanceAI/orion-finance-sdk-py/blob/main/notebooks/investor_analytics.ipynb); managers from [`notebooks/manager_lifecycle.ipynb`](https://github.com/OrionFinanceAI/orion-finance-sdk-py/blob/main/notebooks/manager_lifecycle.ipynb) and [`notebooks/execution_cost_research.ipynb`](https://github.com/OrionFinanceAI/orion-finance-sdk-py/blob/main/notebooks/execution_cost_research.ipynb).
+
 A longer research walkthrough (excess returns, covariance, a sample portfolio) is in [`notebooks/investment_universe_research.ipynb`](https://github.com/OrionFinanceAI/orion-finance-sdk-py/blob/main/notebooks/investment_universe_research.ipynb). Prefer {ref}`return-stats` for ranking and measures so notebooks do not reimplement SASR.
 
 ### Vault metadata and strategist intent
