@@ -7,6 +7,13 @@ release-please maintains new sections going forward.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [2.4.1](https://github.com/OrionFinanceAI/orion-finance-sdk-py/compare/v2.4.0...v2.4.1) (2026-12-24)
+
+
+### Documentation
+
+* mainnet notebooks ([ed92ae1](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/ed92ae1754731243907c89eba16405c3e0f81fcb))
+
 ## [2.4.0](https://github.com/OrionFinanceAI/orion-finance-sdk-py/compare/v2.3.2...v2.4.0) (2026-12-23)
 
 
