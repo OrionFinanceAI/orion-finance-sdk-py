@@ -323,8 +323,11 @@ def test_vault_share_price_at_recent_block_on_fork(sepolia_fork):
     past = max(0, latest - 10)
     at_past = vault.share_price_at(past)
     at_latest = vault.share_price
-    assert at_past > 0
-    assert at_latest > 0
+    for block, price in ((past, at_past), (latest, at_latest)):
+        supply = vault.total_supply_at(block)
+        assets = vault.total_assets_at(block)
+        expected = 0 if supply == 0 else (assets * 10**18) // supply
+        assert price == expected
     # Same block should match the live property when querying latest
     assert vault.share_price_at(latest) == at_latest
 

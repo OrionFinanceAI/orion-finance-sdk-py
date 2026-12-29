@@ -170,8 +170,17 @@ def tx_fee_params(w3: Web3) -> dict[str, int]:
     On EIP-1559 chains this returns a type-2 fee pair:
     ``maxPriorityFeePerGas`` from the node (1 gwei if unavailable) and
     ``maxFeePerGas = 2 * baseFeePerGas + maxPriorityFeePerGas``.
-    Pre-London chains get a legacy ``gasPrice``.
+    Pre-London chains and a configured web3 gas-price strategy get a legacy
+    ``gasPrice``.
     """
+    # web3 injects a strategy price into build_transaction, which conflicts
+    # with type-2 fee fields.
+    strategy_price = w3.eth.generate_gas_price({})
+    if strategy_price is not None:
+        if isinstance(strategy_price, str):
+            return {"gasPrice": int(strategy_price, 16)}
+        return {"gasPrice": int(strategy_price)}
+
     block = get_block(w3, "latest")
     base_fee = block.get("baseFeePerGas") if hasattr(block, "get") else None
     if base_fee is None:

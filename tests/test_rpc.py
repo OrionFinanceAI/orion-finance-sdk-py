@@ -174,6 +174,7 @@ def test_block_at_timestamp_rejects_negative():
 def test_tx_fee_params_matches_ethers_eip1559_heuristic():
     """sdk-ts / ethers: maxFeePerGas = 2 * baseFee + maxPriorityFeePerGas."""
     w3 = MagicMock()
+    w3.eth.generate_gas_price.return_value = None
     w3.eth.get_block.return_value = {"baseFeePerGas": 10, "timestamp": 1}
     w3.eth.max_priority_fee = 3
     assert tx_fee_params(w3) == {
@@ -185,6 +186,7 @@ def test_tx_fee_params_matches_ethers_eip1559_heuristic():
 
 def test_tx_fee_params_falls_back_to_one_gwei_priority():
     w3 = MagicMock()
+    w3.eth.generate_gas_price.return_value = None
     w3.eth.get_block.return_value = {"baseFeePerGas": 10, "timestamp": 1}
 
     class _BadPriority:
@@ -201,9 +203,54 @@ def test_tx_fee_params_falls_back_to_one_gwei_priority():
 
 def test_tx_fee_params_legacy_gas_price_without_base_fee():
     w3 = MagicMock()
+    w3.eth.generate_gas_price.return_value = None
     w3.eth.get_block.return_value = {"timestamp": 1}
     w3.eth.gas_price = 42
     assert tx_fee_params(w3) == {"gasPrice": 42}
+
+
+@pytest.mark.parametrize("strategy_price", [7_000_000_000, hex(7_000_000_000)])
+def test_tx_fee_params_with_gas_price_strategy_signs(strategy_price):
+    """A configured web3 strategy yields a signable legacy transaction."""
+    from web3 import Web3
+    from web3.providers import BaseProvider
+
+    class _Provider(BaseProvider):
+        def make_request(self, method, params):
+            if method == "eth_chainId":
+                result = hex(1)
+            elif method == "eth_getBlockByNumber":
+                result = {"number": "0x1", "baseFeePerGas": hex(10)}
+            elif method == "eth_maxPriorityFeePerGas":
+                result = hex(3)
+            else:
+                raise AssertionError(f"unexpected RPC call {method}")
+            return {"jsonrpc": "2.0", "id": 1, "result": result}
+
+    w3 = Web3(_Provider())
+    w3.eth.set_gas_price_strategy(lambda _w3, _tx: strategy_price)
+    account = w3.eth.account.create()
+    contract = w3.eth.contract(
+        address="0x" + "11" * 20,
+        abi=[
+            {
+                "type": "function",
+                "name": "ping",
+                "stateMutability": "nonpayable",
+                "inputs": [],
+                "outputs": [],
+            }
+        ],
+    )
+
+    tx = contract.functions.ping().build_transaction(
+        {"from": account.address, "nonce": 0, "gas": 50_000, **tx_fee_params(w3)}
+    )
+
+    assert tx["gasPrice"] == 7_000_000_000
+    assert "maxFeePerGas" not in tx
+    assert "maxPriorityFeePerGas" not in tx
+    account.sign_transaction(tx)
 
 
 def test_gas_limit_with_buffer_ceils_twenty_percent():

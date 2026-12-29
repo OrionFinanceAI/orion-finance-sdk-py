@@ -1684,7 +1684,10 @@ class OrionVault(OrionSmartContract):
         ``0`` when ``totalSupply`` is 0; otherwise
         ``(totalAssets * 10**18) / totalSupply``.
         """
-        return _share_price_from_totals(self.total_assets, self.total_supply)
+        block = call_with_rpc_retry(lambda: self.w3.eth.block_number)
+        return _share_price_from_totals(
+            self.total_assets_at(block), self.total_supply_at(block)
+        )
 
     def share_price_at(self, block: int) -> int:
         """Fetch the share price at a historical block, matching sdk-ts ``sharePrice()``."""

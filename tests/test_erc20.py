@@ -32,6 +32,7 @@ def _mock_w3_with_success_tx():
     w3.eth.get_transaction_count.return_value = 0
     w3.eth.gas_price = 1
     w3.eth.max_priority_fee = 1
+    w3.eth.generate_gas_price.return_value = None
     w3.eth.get_block.return_value = {"baseFeePerGas": 1, "timestamp": 1}
     tx_hash = MagicMock()
     tx_hash.hex.return_value = "0xabc"

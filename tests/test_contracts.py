@@ -51,6 +51,7 @@ def mock_w3():
         w3_instance.eth.get_transaction_count.return_value = 0
         w3_instance.eth.gas_price = 1000000000
         w3_instance.eth.max_priority_fee = 1_000_000_000
+        w3_instance.eth.generate_gas_price.return_value = None
         w3_instance.eth.get_block.return_value = {
             "baseFeePerGas": 1_000_000_000,
             "timestamp": 1,
@@ -1159,7 +1160,13 @@ class TestOrionVaults:
         assert vault.convert_to_assets(10) == 100
         assert vault.get_portfolio() == {"0xA": 100, "0xB": 200}
         assert vault.max_deposit("0xReceiver") == 5000
+        mock_w3.eth.block_number = 42
         assert vault.share_price == 10**18
+        for fn in (
+            vault.contract.functions.totalAssets,
+            vault.contract.functions.totalSupply,
+        ):
+            assert fn.return_value.call.call_args.kwargs["block_identifier"] == 42
 
         # Historical share price uses block_identifier
         assert vault.share_price_at(50) == 10**18
