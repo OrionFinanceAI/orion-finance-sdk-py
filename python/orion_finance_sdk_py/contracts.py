@@ -1987,6 +1987,7 @@ class OrionVault(OrionSmartContract):
         abi_name: str,
         fn_name: str,
         *call_args: str | bytes,
+        block: int | None = None,
     ) -> bool:
         """Return True if the ACL is unset/missing, else call the ACL view.
 
@@ -1995,7 +1996,7 @@ class OrionVault(OrionSmartContract):
         """
         try:
             getter = getattr(self.contract.functions, getter_name)
-            access_control_address = _call_view(getter())
+            access_control_address = _call_view(getter(), block_identifier=block)
         except AttributeError:
             return True
         if access_control_address == ZERO_ADDRESS:
@@ -2006,6 +2007,7 @@ class OrionVault(OrionSmartContract):
         )
         return _call_view(
             getattr(access_control.functions, fn_name)(*call_args),
+            block_identifier=block,
             tx={"from": self.contract_address},
         )
 
@@ -2015,15 +2017,24 @@ class OrionVault(OrionSmartContract):
         Requires both the deposit ACL and the holder ACL when those contracts
         are set. An unset ACL (zero address) is treated as permissionless.
         """
+        user = checksum_address(user)
+        block = call_with_rpc_retry(lambda: self.w3.eth.block_number)
         if not self._acl_allows(
             "depositAccessControl",
             "IOrionDepositAccessControl",
             "canRequestDeposit",
-            checksum_address(user),
+            user,
             data,
+            block=block,
         ):
             return False
-        return self.can_hold_shares(user)
+        return self._acl_allows(
+            "holderAccessControl",
+            "IOrionHolderAccessControl",
+            "canHoldShares",
+            user,
+            block=block,
+        )
 
     def can_hold_shares(self, account: str) -> bool:
         """Check if ``account`` may hold vault shares.

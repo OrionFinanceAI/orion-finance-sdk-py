@@ -1282,7 +1282,7 @@ class TestOrionVaults:
             assert vault.can_request_deposit("0xUser") is True
             mock_fn.assert_called_with("0xUser", b"")
             mock_fn.return_value.call.assert_called_with(
-                {"from": vault.contract_address}
+                {"from": vault.contract_address}, block_identifier=42
             )
             mock_fn.return_value.call.return_value = False
             assert vault.can_request_deposit("0xUser") is False
@@ -1292,8 +1292,21 @@ class TestOrionVaults:
         vault.contract.functions.depositAccessControl().call.return_value = ZERO_ADDRESS
         vault.contract.functions.holderAccessControl().call.return_value = "0xHolderAcl"
         with patch.object(mock_w3.eth, "contract") as mock_ac_contract:
-            mock_ac_contract.return_value.functions.canHoldShares.return_value.call.return_value = False
+            hold_call = (
+                mock_ac_contract.return_value.functions.canHoldShares.return_value.call
+            )
+            hold_call.return_value = False
             assert vault.can_request_deposit("0xUser") is False
+            hold_call.assert_called_with(
+                {"from": vault.contract_address}, block_identifier=42
+            )
+            for getter in (
+                vault.contract.functions.depositAccessControl,
+                vault.contract.functions.holderAccessControl,
+            ):
+                assert (
+                    getter.return_value.call.call_args.kwargs["block_identifier"] == 42
+                )
 
         vault.contract.functions.holderAccessControl().call.return_value = ZERO_ADDRESS
         assert vault.can_hold_shares("0xUser") is True
