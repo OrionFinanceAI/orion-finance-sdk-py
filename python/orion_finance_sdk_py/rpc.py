@@ -170,17 +170,8 @@ def tx_fee_params(w3: Web3) -> dict[str, int]:
     On EIP-1559 chains this returns a type-2 fee pair:
     ``maxPriorityFeePerGas`` from the node (1 gwei if unavailable) and
     ``maxFeePerGas = 2 * baseFeePerGas + maxPriorityFeePerGas``.
-    Pre-London chains and a configured web3 gas-price strategy get a legacy
-    ``gasPrice``.
+    Pre-London chains get a legacy ``gasPrice``.
     """
-    # web3 injects a strategy price into build_transaction, which conflicts
-    # with type-2 fee fields.
-    strategy_price = w3.eth.generate_gas_price({})
-    if strategy_price is not None:
-        if isinstance(strategy_price, str):
-            return {"gasPrice": int(strategy_price, 16)}
-        return {"gasPrice": int(strategy_price)}
-
     block = get_block(w3, "latest")
     base_fee = block.get("baseFeePerGas") if hasattr(block, "get") else None
     if base_fee is None:
@@ -196,6 +187,25 @@ def tx_fee_params(w3: Web3) -> dict[str, int]:
         "maxPriorityFeePerGas": priority,
         "maxFeePerGas": int(base_fee) * 2 + priority,
     }
+
+
+def build_tx(w3: Web3, fn, params: dict, fees: dict[str, int] | None = None):
+    """Build a write transaction with one compatible set of fee fields.
+
+    A configured web3 gas-price strategy is evaluated by ``build_transaction``
+    against the real transaction. When it supplies a ``gasPrice``, the type-2
+    fee fields are dropped.
+    """
+    if fees is None:
+        fees = tx_fee_params(w3)
+    tx = fn.build_transaction({**params, **fees})
+    if "gasPrice" in tx and "maxFeePerGas" in tx:
+        tx = dict(tx)
+        for key in ("type", "maxFeePerGas", "maxPriorityFeePerGas"):
+            tx.pop(key, None)
+        if isinstance(tx["gasPrice"], str):
+            tx["gasPrice"] = int(tx["gasPrice"], 16)
+    return tx
 
 
 def block_at_timestamp(

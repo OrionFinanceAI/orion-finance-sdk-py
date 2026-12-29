@@ -51,7 +51,6 @@ def mock_w3():
         w3_instance.eth.get_transaction_count.return_value = 0
         w3_instance.eth.gas_price = 1000000000
         w3_instance.eth.max_priority_fee = 1_000_000_000
-        w3_instance.eth.generate_gas_price.return_value = None
         w3_instance.eth.get_block.return_value = {
             "baseFeePerGas": 1_000_000_000,
             "timestamp": 1,

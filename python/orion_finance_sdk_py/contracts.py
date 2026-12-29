@@ -26,6 +26,7 @@ from .rpc import (
     block_at_timestamp as lookup_block_at_timestamp,
 )
 from .rpc import (
+    build_tx,
     call_with_rpc_retry,
     gas_limit_with_buffer,
     get_block,
@@ -677,13 +678,14 @@ class OrionConfig(OrionSmartContract):
         gas_limit = gas_limit_with_buffer(
             remove_call.estimate_gas({"from": account.address, "nonce": nonce})
         )
-        tx = remove_call.build_transaction(
+        tx = build_tx(
+            self.w3,
+            remove_call,
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                **tx_fee_params(self.w3),
-            }
+            },
         )
         signed = account.sign_transaction(tx)
         progress_step("Broadcasting removeOrionVault transaction")
@@ -1052,11 +1054,20 @@ class VaultFactory(OrionSmartContract):
         gas_limit = gas_limit_with_buffer(gas_estimate)
 
         fee_params = tx_fee_params(self.w3)
-        fee_cap = (
-            fee_params["maxFeePerGas"]
-            if "maxFeePerGas" in fee_params
-            else fee_params["gasPrice"]
+        tx = build_tx(
+            self.w3,
+            self.contract.functions.createVault(*create_vault_args),
+            {"from": account.address, "nonce": nonce, "gas": gas_limit},
+            fee_params,
         )
+        if "gasPrice" in tx:
+            fee_cap = tx["gasPrice"]
+        else:
+            fee_cap = (
+                fee_params["maxFeePerGas"]
+                if "maxFeePerGas" in fee_params
+                else fee_params["gasPrice"]
+            )
         estimated_cost = gas_limit * fee_cap
         balance = self.w3.eth.get_balance(account.address)
 
@@ -1066,17 +1077,6 @@ class VaultFactory(OrionSmartContract):
             raise ValueError(
                 f"Insufficient ETH balance. Required: {required_eth} ETH, Available: {available_eth} ETH"
             )
-
-        tx = self.contract.functions.createVault(
-            *create_vault_args,
-        ).build_transaction(
-            {
-                "from": account.address,
-                "nonce": nonce,
-                "gas": gas_limit,
-                **fee_params,
-            }
-        )
 
         signed = account.sign_transaction(tx)
         progress_step("Broadcasting createVault transaction")
@@ -1344,18 +1344,15 @@ class OrionVault(OrionSmartContract):
         account = self.w3.eth.account.from_key(private_key)
         nonce = self.w3.eth.get_transaction_count(account.address, "pending")
 
-        tx_params = {
-            "from": account.address,
-            "nonce": nonce,
-            **tx_fee_params(self.w3),
-        }
         if gas_limit is None:
             gas_limit = gas_limit_with_buffer(
                 contract_fn_call.estimate_gas({"from": account.address, "nonce": nonce})
             )
-        tx_params["gas"] = gas_limit
-
-        tx = contract_fn_call.build_transaction(tx_params)
+        tx = build_tx(
+            self.w3,
+            contract_fn_call,
+            {"from": account.address, "nonce": nonce, "gas": gas_limit},
+        )
         signed = account.sign_transaction(tx)
         progress_step("Broadcasting transaction")
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
@@ -1517,13 +1514,14 @@ class OrionVault(OrionSmartContract):
         gas_limit = gas_limit_with_buffer(
             update_call.estimate_gas({"from": account.address, "nonce": nonce})
         )
-        tx = update_call.build_transaction(
+        tx = build_tx(
+            self.w3,
+            update_call,
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                **tx_fee_params(self.w3),
-            }
+            },
         )
 
         signed = account.sign_transaction(tx)
@@ -1589,13 +1587,14 @@ class OrionVault(OrionSmartContract):
         gas_limit = gas_limit_with_buffer(
             fee_call.estimate_gas({"from": account.address, "nonce": nonce})
         )
-        tx = fee_call.build_transaction(
+        tx = build_tx(
+            self.w3,
+            fee_call,
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                **tx_fee_params(self.w3),
-            }
+            },
         )
 
         signed = account.sign_transaction(tx)
@@ -1656,13 +1655,14 @@ class OrionVault(OrionSmartContract):
         gas_limit = gas_limit_with_buffer(
             claim_call.estimate_gas({"from": account.address, "nonce": nonce})
         )
-        tx = claim_call.build_transaction(
+        tx = build_tx(
+            self.w3,
+            claim_call,
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                **tx_fee_params(self.w3),
-            }
+            },
         )
         signed = account.sign_transaction(tx)
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
@@ -1889,13 +1889,14 @@ class OrionVault(OrionSmartContract):
         gas_limit = gas_limit_with_buffer(
             setter_call.estimate_gas({"from": account.address, "nonce": nonce})
         )
-        tx = setter_call.build_transaction(
+        tx = build_tx(
+            self.w3,
+            setter_call,
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                **tx_fee_params(self.w3),
-            }
+            },
         )
 
         signed = account.sign_transaction(tx)
@@ -2219,13 +2220,14 @@ class OrionTransparentVault(OrionVault):
         )
         gas_limit = gas_limit_with_buffer(gas_estimate)
 
-        tx = self.contract.functions.submitIntent(items).build_transaction(
+        tx = build_tx(
+            self.w3,
+            self.contract.functions.submitIntent(items),
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                **tx_fee_params(self.w3),
-            }
+            },
         )
 
         signed = account.sign_transaction(tx)
@@ -2322,13 +2324,14 @@ class OrionEncryptedVault(OrionVault):
         )
         gas_limit = gas_limit_with_buffer(gas_estimate)
 
-        tx = self.contract.functions.submitIntent(ciphertext).build_transaction(
+        tx = build_tx(
+            self.w3,
+            self.contract.functions.submitIntent(ciphertext),
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                **tx_fee_params(self.w3),
-            }
+            },
         )
 
         signed = account.sign_transaction(tx)

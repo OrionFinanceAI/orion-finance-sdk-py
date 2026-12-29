@@ -7,6 +7,7 @@ from orion_finance_sdk_py.rpc import (
     DEFAULT_PUBLIC_MAINNET_RPC_URLS,
     DEFAULT_PUBLIC_RPC_URLS,
     block_at_timestamp,
+    build_tx,
     call_with_rpc_retry,
     clear_default_rpc_cache,
     gas_limit_with_buffer,
@@ -174,7 +175,6 @@ def test_block_at_timestamp_rejects_negative():
 def test_tx_fee_params_matches_ethers_eip1559_heuristic():
     """sdk-ts / ethers: maxFeePerGas = 2 * baseFee + maxPriorityFeePerGas."""
     w3 = MagicMock()
-    w3.eth.generate_gas_price.return_value = None
     w3.eth.get_block.return_value = {"baseFeePerGas": 10, "timestamp": 1}
     w3.eth.max_priority_fee = 3
     assert tx_fee_params(w3) == {
@@ -186,7 +186,6 @@ def test_tx_fee_params_matches_ethers_eip1559_heuristic():
 
 def test_tx_fee_params_falls_back_to_one_gwei_priority():
     w3 = MagicMock()
-    w3.eth.generate_gas_price.return_value = None
     w3.eth.get_block.return_value = {"baseFeePerGas": 10, "timestamp": 1}
 
     class _BadPriority:
@@ -203,15 +202,14 @@ def test_tx_fee_params_falls_back_to_one_gwei_priority():
 
 def test_tx_fee_params_legacy_gas_price_without_base_fee():
     w3 = MagicMock()
-    w3.eth.generate_gas_price.return_value = None
     w3.eth.get_block.return_value = {"timestamp": 1}
     w3.eth.gas_price = 42
     assert tx_fee_params(w3) == {"gasPrice": 42}
 
 
 @pytest.mark.parametrize("strategy_price", [7_000_000_000, hex(7_000_000_000)])
-def test_tx_fee_params_with_gas_price_strategy_signs(strategy_price):
-    """A configured web3 strategy yields a signable legacy transaction."""
+def test_build_tx_with_gas_price_strategy_signs(strategy_price):
+    """A configured web3 strategy sees the real tx and yields a legacy transaction."""
     from web3 import Web3
     from web3.providers import BaseProvider
 
@@ -228,8 +226,15 @@ def test_tx_fee_params_with_gas_price_strategy_signs(strategy_price):
             return {"jsonrpc": "2.0", "id": 1, "result": result}
 
     w3 = Web3(_Provider())
-    w3.eth.set_gas_price_strategy(lambda _w3, _tx: strategy_price)
     account = w3.eth.account.create()
+
+    def strategy(_w3, tx):
+        assert tx["from"] == account.address
+        assert tx["to"] == "0x" + "11" * 20
+        assert tx["data"]
+        return strategy_price
+
+    w3.eth.set_gas_price_strategy(strategy)
     contract = w3.eth.contract(
         address="0x" + "11" * 20,
         abi=[
@@ -243,8 +248,10 @@ def test_tx_fee_params_with_gas_price_strategy_signs(strategy_price):
         ],
     )
 
-    tx = contract.functions.ping().build_transaction(
-        {"from": account.address, "nonce": 0, "gas": 50_000, **tx_fee_params(w3)}
+    tx = build_tx(
+        w3,
+        contract.functions.ping(),
+        {"from": account.address, "nonce": 0, "gas": 50_000},
     )
 
     assert tx["gasPrice"] == 7_000_000_000

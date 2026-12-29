@@ -10,7 +10,7 @@ from web3 import Web3
 
 from .console_ui import progress_step
 from .contracts import TransactionResult
-from .rpc import gas_limit_with_buffer, tx_fee_params
+from .rpc import build_tx, gas_limit_with_buffer
 from .utils import checksum_address, validate_var
 
 IERC20_ABI: list[dict[str, Any]] = [
@@ -147,14 +147,7 @@ def _send_token_tx(w3: Web3, fn, key: str, action: str) -> TransactionResult:
     gas_limit = gas_limit_with_buffer(
         fn.estimate_gas({"from": account.address, "nonce": nonce})
     )
-    tx = fn.build_transaction(
-        {
-            "from": account.address,
-            "nonce": nonce,
-            "gas": gas_limit,
-            **tx_fee_params(w3),
-        }
-    )
+    tx = build_tx(w3, fn, {"from": account.address, "nonce": nonce, "gas": gas_limit})
     signed = account.sign_transaction(tx)
     progress_step(f"Broadcasting ERC-20 {action}")
     tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
