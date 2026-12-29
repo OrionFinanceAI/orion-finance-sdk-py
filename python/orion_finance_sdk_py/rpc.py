@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, TypeVar
@@ -154,6 +155,13 @@ def get_block(w3: Web3, block_identifier):
 
 # Ethers v6 ``Provider.getFeeData`` fallback when ``eth_maxPriorityFeePerGas`` is missing.
 _DEFAULT_MAX_PRIORITY_FEE_WEI = 1_000_000_000
+# Matches sdk-ts ``GAS_BUFFER_MULTIPLIER``.
+GAS_BUFFER_MULTIPLIER = 1.2
+
+
+def gas_limit_with_buffer(estimate: int) -> int:
+    """Return ``estimateGas * 1.2``, rounded up, matching sdk-ts."""
+    return math.ceil(int(estimate) * GAS_BUFFER_MULTIPLIER)
 
 
 def tx_fee_params(w3: Web3) -> dict[str, int]:

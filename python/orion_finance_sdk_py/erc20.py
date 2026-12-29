@@ -10,7 +10,7 @@ from web3 import Web3
 
 from .console_ui import progress_step
 from .contracts import TransactionResult
-from .rpc import tx_fee_params
+from .rpc import gas_limit_with_buffer, tx_fee_params
 from .utils import checksum_address, validate_var
 
 IERC20_ABI: list[dict[str, Any]] = [
@@ -143,10 +143,15 @@ def symbol(w3: Web3, token_address: str, block: int | None = None) -> str:
 def _send_token_tx(w3: Web3, fn, key: str, action: str) -> TransactionResult:
     """Sign and send an ERC-20 state-changing call."""
     account = w3.eth.account.from_key(key)
+    nonce = w3.eth.get_transaction_count(account.address, "pending")
+    gas_limit = gas_limit_with_buffer(
+        fn.estimate_gas({"from": account.address, "nonce": nonce})
+    )
     tx = fn.build_transaction(
         {
             "from": account.address,
-            "nonce": w3.eth.get_transaction_count(account.address, "pending"),
+            "nonce": nonce,
+            "gas": gas_limit,
             **tx_fee_params(w3),
         }
     )

@@ -9,6 +9,7 @@ from orion_finance_sdk_py.rpc import (
     block_at_timestamp,
     call_with_rpc_retry,
     clear_default_rpc_cache,
+    gas_limit_with_buffer,
     pick_default_mainnet_rpc,
     pick_default_rpc,
     rpc_works,
@@ -203,3 +204,8 @@ def test_tx_fee_params_legacy_gas_price_without_base_fee():
     w3.eth.get_block.return_value = {"timestamp": 1}
     w3.eth.gas_price = 42
     assert tx_fee_params(w3) == {"gasPrice": 42}
+
+
+def test_gas_limit_with_buffer_ceils_twenty_percent():
+    assert gas_limit_with_buffer(100) == 120
+    assert gas_limit_with_buffer(1) == 2
