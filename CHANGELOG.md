@@ -7,6 +7,19 @@ release-please maintains new sections going forward.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [2.4.2](https://github.com/OrionFinanceAI/orion-finance-sdk-py/compare/v2.4.1...v2.4.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* check deposit and holder ACLs at the same block ([a75b706](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/a75b706cfbf7897cee5565b00c1c8497ab2c9c9d))
+* compute share price with the sdk-ts totalAssets/totalSupply formula ([571da25](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/571da25640189eb8a2ce2615202e36ad7bdc1664))
+* evaluate web3 gas-price strategies against the real transaction ([e5ca8cc](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/e5ca8cc308121d3e6a485b6f09dda7d07b98589b))
+* match sdk-ts gas buffer and share price ([279a1fc](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/279a1fc43cac9cb5f4d9ca35d1daa48a722d547f))
+* match sdk-ts gas buffer, deposit ACL, and share price ([d1bc9c0](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/d1bc9c0b64358f250e0e661b0f8ecac918ab7e57))
+* pin share price to one block and honor web3 gas-price strategies ([c5d3f29](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/c5d3f2987fef4c8d5b2c665b7ebf368dc3eaa57c))
+* price writes with ethers-style EIP-1559 fees instead of legacy gasPrice ([b35f735](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/b35f735b737a255b7a55552869d2903d0827b477))
+
 ## [2.4.1](https://github.com/OrionFinanceAI/orion-finance-sdk-py/compare/v2.4.0...v2.4.1) (2026-12-24)
 
 
