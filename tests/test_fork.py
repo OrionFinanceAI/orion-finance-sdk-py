@@ -68,7 +68,9 @@ def _require_fork_config():
     if shutil.which("anvil") is None:
         pytest.skip("anvil not found; install Foundry (https://getfoundry.sh)")
     if not _HAS_FORK_UPSTREAM:
-        pytest.skip("Fork not configured: set ALCHEMY_API_KEY or SEPOLIA_RPC_URL in .env")
+        pytest.skip(
+            "Fork not configured: set ALCHEMY_API_KEY or SEPOLIA_RPC_URL in .env"
+        )
 
 
 @pytest.fixture(scope="module")
@@ -76,7 +78,9 @@ def sepolia_fork():
     """Shared Anvil Sepolia fork (module-scoped). Points ``SEPOLIA_RPC_URL`` at localhost."""
     upstream = _fork_upstream_url()
     if not upstream:
-        pytest.skip("Fork not configured: set ALCHEMY_API_KEY or SEPOLIA_RPC_URL in .env")
+        pytest.skip(
+            "Fork not configured: set ALCHEMY_API_KEY or SEPOLIA_RPC_URL in .env"
+        )
 
     port = _free_port()
     local_rpc = f"http://127.0.0.1:{port}"
@@ -292,8 +296,8 @@ def test_vault_factory_address_matches_config_on_fork(sepolia_fork):
     assert factory.contract_address.lower() == expected.lower()
 
 
-def test_vault_share_price_convert_consistency_on_fork(sepolia_fork, monkeypatch):
-    """Vault share_price equals convertToAssets(10**decimals) from contract."""
+def test_vault_share_price_matches_sdk_ts_formula_on_fork(sepolia_fork, monkeypatch):
+    """Vault share_price matches sdk-ts: 0 if supply is 0, else assets * 1e18 / supply."""
     config = OrionConfig()
     vaults = config.orion_transparent_vaults
     if not vaults:
@@ -302,13 +306,13 @@ def test_vault_share_price_convert_consistency_on_fork(sepolia_fork, monkeypatch
     monkeypatch.setenv("ORION_VAULT_ADDRESS", vaults[0])
     vault = OrionTransparentVault()
 
-    decimals = vault.contract.functions.decimals().call(_VIEW_CALL_TX)
-    one_share = 10**decimals
-    assert vault.share_price == vault.convert_to_assets(one_share)
+    supply = vault.total_supply
+    expected = 0 if supply == 0 else (vault.total_assets * 10**18) // supply
+    assert vault.share_price == expected
 
 
 def test_vault_share_price_at_recent_block_on_fork(sepolia_fork):
-    """share_price_at(past block) is readable and consistent with convert_to_assets."""
+    """share_price_at(past block) is readable and matches live share_price at latest."""
     config = OrionConfig()
     vaults = config.orion_transparent_vaults
     if not vaults:
