@@ -125,7 +125,7 @@ def vault_panels(
     """Daily share price and TVL, both in underlying units, one column per vault.
 
     A day is left empty when the vault was not deployed or held no assets, so an
-    unfunded vault's flat 1.0 share price never counts as track record.
+    unfunded vault's zero share price never counts as track record.
     """
     scale = 10 ** config.token_decimals(config.underlying_asset)
     prices, tvls = {}, {}

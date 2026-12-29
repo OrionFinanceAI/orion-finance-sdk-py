@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, TypeVar
@@ -150,6 +151,61 @@ def make_http_provider(rpc_url: str, *, timeout: float = 60.0):
 def get_block(w3: Web3, block_identifier):
     """``eth_getBlockByNumber`` with transient transport retries."""
     return call_with_rpc_retry(lambda: w3.eth.get_block(block_identifier))
+
+
+# Ethers v6 ``Provider.getFeeData`` fallback when ``eth_maxPriorityFeePerGas`` is missing.
+_DEFAULT_MAX_PRIORITY_FEE_WEI = 1_000_000_000
+# Matches sdk-ts ``GAS_BUFFER_MULTIPLIER``.
+GAS_BUFFER_MULTIPLIER = 1.2
+
+
+def gas_limit_with_buffer(estimate: int) -> int:
+    """Return ``estimateGas * 1.2``, rounded up, matching sdk-ts."""
+    return math.ceil(int(estimate) * GAS_BUFFER_MULTIPLIER)
+
+
+def tx_fee_params(w3: Web3) -> dict[str, int]:
+    """Fee fields for a write, matching ethers v6 / sdk-ts.
+
+    On EIP-1559 chains this returns a type-2 fee pair:
+    ``maxPriorityFeePerGas`` from the node (1 gwei if unavailable) and
+    ``maxFeePerGas = 2 * baseFeePerGas + maxPriorityFeePerGas``.
+    Pre-London chains get a legacy ``gasPrice``.
+    """
+    block = get_block(w3, "latest")
+    base_fee = block.get("baseFeePerGas") if hasattr(block, "get") else None
+    if base_fee is None:
+        return {"gasPrice": int(w3.eth.gas_price)}
+
+    try:
+        priority = int(w3.eth.max_priority_fee)
+    except Exception:
+        priority = _DEFAULT_MAX_PRIORITY_FEE_WEI
+
+    return {
+        "type": 2,
+        "maxPriorityFeePerGas": priority,
+        "maxFeePerGas": int(base_fee) * 2 + priority,
+    }
+
+
+def build_tx(w3: Web3, fn, params: dict, fees: dict[str, int] | None = None):
+    """Build a write transaction with one compatible set of fee fields.
+
+    A configured web3 gas-price strategy is evaluated by ``build_transaction``
+    against the real transaction. When it supplies a ``gasPrice``, the type-2
+    fee fields are dropped.
+    """
+    if fees is None:
+        fees = tx_fee_params(w3)
+    tx = fn.build_transaction({**params, **fees})
+    if "gasPrice" in tx and "maxFeePerGas" in tx:
+        tx = dict(tx)
+        for key in ("type", "maxFeePerGas", "maxPriorityFeePerGas"):
+            tx.pop(key, None)
+        if isinstance(tx["gasPrice"], str):
+            tx["gasPrice"] = int(tx["gasPrice"], 16)
+    return tx
 
 
 def block_at_timestamp(

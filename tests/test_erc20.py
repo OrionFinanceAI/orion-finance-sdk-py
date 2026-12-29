@@ -31,6 +31,8 @@ def _mock_w3_with_success_tx():
     w3.eth.account.from_key.return_value = account
     w3.eth.get_transaction_count.return_value = 0
     w3.eth.gas_price = 1
+    w3.eth.max_priority_fee = 1
+    w3.eth.get_block.return_value = {"baseFeePerGas": 1, "timestamp": 1}
     tx_hash = MagicMock()
     tx_hash.hex.return_value = "0xabc"
     w3.eth.send_raw_transaction.return_value = tx_hash
@@ -130,12 +132,17 @@ def test_approve_with_explicit_private_key():
     token = MagicMock()
     fn = MagicMock()
     fn.build_transaction.return_value = {}
+    fn.estimate_gas.return_value = 50_000
     token.functions.approve.return_value = fn
     with patch("orion_finance_sdk_py.erc20.get_erc20", return_value=token):
         res = approve(w3, TOKEN, SPENDER, 100, private_key="0xkey")
     assert res.tx_hash == "0xabc"
     assert res.receipt["status"] == 1
     token.functions.approve.assert_called_once()
+    tx_params = fn.build_transaction.call_args[0][0]
+    assert "gasPrice" not in tx_params
+    assert tx_params["maxFeePerGas"] == 3
+    assert tx_params["gas"] == 60_000
 
 
 def test_approve_reads_env_key():

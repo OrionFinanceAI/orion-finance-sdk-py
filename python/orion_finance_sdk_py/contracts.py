@@ -26,11 +26,14 @@ from .rpc import (
     block_at_timestamp as lookup_block_at_timestamp,
 )
 from .rpc import (
+    build_tx,
     call_with_rpc_retry,
+    gas_limit_with_buffer,
     get_block,
     make_http_provider,
     pick_default_mainnet_rpc,
     pick_default_rpc,
+    tx_fee_params,
 )
 from .types import ZERO_ADDRESS, VaultType
 from .utils import (
@@ -49,6 +52,15 @@ _VIEW_CALL_TX = {"gas": _VIEW_CALL_GAS}
 _TIMESTAMP_THRESHOLD = 1_000_000_000
 _SECONDS_PER_DAY = 86_400
 _DEFAULT_BLOCK_TIME_SECONDS = 12.0
+# Matches sdk-ts OrionVault.sharePrice().
+_SHARE_PRICE_SCALE = 10**18
+
+
+def _share_price_from_totals(total_assets: int, total_supply: int) -> int:
+    """Return ``(totalAssets * 10**18) / totalSupply``, or ``0`` when supply is 0."""
+    if total_supply == 0:
+        return 0
+    return (int(total_assets) * _SHARE_PRICE_SCALE) // int(total_supply)
 
 
 def _get_view_call_tx():
@@ -469,9 +481,7 @@ class OrionConfig(OrionSmartContract):
     def token_decimals(self, token_address: str) -> int:
         """Fetch the decimals of a token address."""
         return _call_view(
-            self.contract.functions.tokenDecimals(
-                checksum_address(token_address)
-            )
+            self.contract.functions.tokenDecimals(checksum_address(token_address))
         )
 
     @property
@@ -507,9 +517,7 @@ class OrionConfig(OrionSmartContract):
     def is_whitelisted(self, token_address: str) -> bool:
         """Check if a token address is whitelisted."""
         return _call_view(
-            self.contract.functions.isWhitelisted(
-                checksum_address(token_address)
-            )
+            self.contract.functions.isWhitelisted(checksum_address(token_address))
         )
 
     def is_whitelisted_manager(self, manager_address: str) -> bool:
@@ -523,17 +531,13 @@ class OrionConfig(OrionSmartContract):
     def is_orion_vault(self, vault_address: str) -> bool:
         """Check if an address is a registered Orion vault."""
         return _call_view(
-            self.contract.functions.isOrionVault(
-                checksum_address(vault_address)
-            )
+            self.contract.functions.isOrionVault(checksum_address(vault_address))
         )
 
     def is_encrypted_vault(self, vault_address: str) -> bool:
         """Check if an address is a registered Orion encrypted vault."""
         return _call_view(
-            self.contract.functions.isEncryptedVault(
-                checksum_address(vault_address)
-            )
+            self.contract.functions.isEncryptedVault(checksum_address(vault_address))
         )
 
     @property
@@ -670,8 +674,18 @@ class OrionConfig(OrionSmartContract):
             )
 
         nonce = self.w3.eth.get_transaction_count(account.address, "pending")
-        tx = self.contract.functions.removeOrionVault(vault_address).build_transaction(
-            {"from": account.address, "nonce": nonce}
+        remove_call = self.contract.functions.removeOrionVault(vault_address)
+        gas_limit = gas_limit_with_buffer(
+            remove_call.estimate_gas({"from": account.address, "nonce": nonce})
+        )
+        tx = build_tx(
+            self.w3,
+            remove_call,
+            {
+                "from": account.address,
+                "nonce": nonce,
+                "gas": gas_limit,
+            },
         )
         signed = account.sign_transaction(tx)
         progress_step("Broadcasting removeOrionVault transaction")
@@ -916,9 +930,7 @@ class LiquidityOrchestrator(OrionSmartContract):
             block_identifier=block,
         )
         if adapter.lower() == ZERO_ADDRESS.lower():
-            raise ValueError(
-                f"Asset {checksum_address(asset)} is not whitelisted"
-            )
+            raise ValueError(f"Asset {checksum_address(asset)} is not whitelisted")
         return checksum_address(adapter)
 
 
@@ -1036,16 +1048,27 @@ class VaultFactory(OrionSmartContract):
             checksum_address(transfer_access_control),
         )
 
-        # Estimate gas needed for the transaction
         gas_estimate = self.contract.functions.createVault(
             *create_vault_args,
         ).estimate_gas({"from": account.address, "nonce": nonce})
+        gas_limit = gas_limit_with_buffer(gas_estimate)
 
-        # Add 20% buffer to gas estimate
-        gas_limit = int(gas_estimate * 1.2)
-
-        gas_price = self.w3.eth.gas_price
-        estimated_cost = gas_limit * gas_price
+        fee_params = tx_fee_params(self.w3)
+        tx = build_tx(
+            self.w3,
+            self.contract.functions.createVault(*create_vault_args),
+            {"from": account.address, "nonce": nonce, "gas": gas_limit},
+            fee_params,
+        )
+        if "gasPrice" in tx:
+            fee_cap = tx["gasPrice"]
+        else:
+            fee_cap = (
+                fee_params["maxFeePerGas"]
+                if "maxFeePerGas" in fee_params
+                else fee_params["gasPrice"]
+            )
+        estimated_cost = gas_limit * fee_cap
         balance = self.w3.eth.get_balance(account.address)
 
         if balance < estimated_cost:
@@ -1054,17 +1077,6 @@ class VaultFactory(OrionSmartContract):
             raise ValueError(
                 f"Insufficient ETH balance. Required: {required_eth} ETH, Available: {available_eth} ETH"
             )
-
-        tx = self.contract.functions.createVault(
-            *create_vault_args,
-        ).build_transaction(
-            {
-                "from": account.address,
-                "nonce": nonce,
-                "gas": gas_limit,
-                "gasPrice": self.w3.eth.gas_price,
-            }
-        )
 
         signed = account.sign_transaction(tx)
         progress_step("Broadcasting createVault transaction")
@@ -1266,9 +1278,7 @@ class OrionVault(OrionSmartContract):
 
     def balance_of(self, account: str) -> int:
         """Fetch vault share balance for an account."""
-        return _call_view(
-            self.contract.functions.balanceOf(checksum_address(account))
-        )
+        return _call_view(self.contract.functions.balanceOf(checksum_address(account)))
 
     @property
     def total_supply(self) -> int:
@@ -1277,9 +1287,7 @@ class OrionVault(OrionSmartContract):
 
     def total_supply_at(self, block: int) -> int:
         """Fetch ``totalSupply`` at a historical block."""
-        return _call_view(
-            self.contract.functions.totalSupply(), block_identifier=block
-        )
+        return _call_view(self.contract.functions.totalSupply(), block_identifier=block)
 
     def allowance(self, owner: str, spender: str) -> int:
         """Fetch vault share allowance."""
@@ -1303,21 +1311,15 @@ class OrionVault(OrionSmartContract):
 
     def max_mint(self, receiver: str) -> int:
         """Fetch max mint for ``receiver``."""
-        return _call_view(
-            self.contract.functions.maxMint(checksum_address(receiver))
-        )
+        return _call_view(self.contract.functions.maxMint(checksum_address(receiver)))
 
     def max_redeem(self, owner: str) -> int:
         """Fetch max redeem for ``owner``."""
-        return _call_view(
-            self.contract.functions.maxRedeem(checksum_address(owner))
-        )
+        return _call_view(self.contract.functions.maxRedeem(checksum_address(owner)))
 
     def max_withdraw(self, owner: str) -> int:
         """Fetch max withdraw for ``owner``."""
-        return _call_view(
-            self.contract.functions.maxWithdraw(checksum_address(owner))
-        )
+        return _call_view(self.contract.functions.maxWithdraw(checksum_address(owner)))
 
     def _execute_vault_tx(
         self,
@@ -1342,14 +1344,15 @@ class OrionVault(OrionSmartContract):
         account = self.w3.eth.account.from_key(private_key)
         nonce = self.w3.eth.get_transaction_count(account.address, "pending")
 
-        tx_params = {
-            "from": account.address,
-            "nonce": nonce,
-        }
-        if gas_limit is not None:
-            tx_params["gas"] = gas_limit
-
-        tx = contract_fn_call.build_transaction(tx_params)
+        if gas_limit is None:
+            gas_limit = gas_limit_with_buffer(
+                contract_fn_call.estimate_gas({"from": account.address, "nonce": nonce})
+            )
+        tx = build_tx(
+            self.w3,
+            contract_fn_call,
+            {"from": account.address, "nonce": nonce, "gas": gas_limit},
+        )
         signed = account.sign_transaction(tx)
         progress_step("Broadcasting transaction")
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
@@ -1507,9 +1510,19 @@ class OrionVault(OrionSmartContract):
 
         nonce = self.w3.eth.get_transaction_count(account.address, "pending")
 
-        tx = self.contract.functions.updateStrategist(
-            new_strategist_address
-        ).build_transaction({"from": account.address, "nonce": nonce})
+        update_call = self.contract.functions.updateStrategist(new_strategist_address)
+        gas_limit = gas_limit_with_buffer(
+            update_call.estimate_gas({"from": account.address, "nonce": nonce})
+        )
+        tx = build_tx(
+            self.w3,
+            update_call,
+            {
+                "from": account.address,
+                "nonce": nonce,
+                "gas": gas_limit,
+            },
+        )
 
         signed = account.sign_transaction(tx)
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
@@ -1568,9 +1581,21 @@ class OrionVault(OrionSmartContract):
 
         nonce = self.w3.eth.get_transaction_count(account.address, "pending")
 
-        tx = self.contract.functions.updateFeeModel(
+        fee_call = self.contract.functions.updateFeeModel(
             fee_type, performance_fee, management_fee
-        ).build_transaction({"from": account.address, "nonce": nonce})
+        )
+        gas_limit = gas_limit_with_buffer(
+            fee_call.estimate_gas({"from": account.address, "nonce": nonce})
+        )
+        tx = build_tx(
+            self.w3,
+            fee_call,
+            {
+                "from": account.address,
+                "nonce": nonce,
+                "gas": gas_limit,
+            },
+        )
 
         signed = account.sign_transaction(tx)
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
@@ -1626,8 +1651,18 @@ class OrionVault(OrionSmartContract):
 
         nonce = self.w3.eth.get_transaction_count(account.address, "pending")
 
-        tx = self.contract.functions.claimVaultFees(amount).build_transaction(
-            {"from": account.address, "nonce": nonce}
+        claim_call = self.contract.functions.claimVaultFees(amount)
+        gas_limit = gas_limit_with_buffer(
+            claim_call.estimate_gas({"from": account.address, "nonce": nonce})
+        )
+        tx = build_tx(
+            self.w3,
+            claim_call,
+            {
+                "from": account.address,
+                "nonce": nonce,
+                "gas": gas_limit,
+            },
         )
         signed = account.sign_transaction(tx)
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
@@ -1644,22 +1679,27 @@ class OrionVault(OrionSmartContract):
 
     @property
     def share_price(self) -> int:
-        """Fetch the current share price (value of 1 share unit)."""
-        return _call_view(self.contract.functions.convertToAssets(10**self.decimals))
+        """Fetch the current share price, matching sdk-ts ``sharePrice()``.
+
+        ``0`` when ``totalSupply`` is 0; otherwise
+        ``(totalAssets * 10**18) / totalSupply``.
+        """
+        block = call_with_rpc_retry(lambda: self.w3.eth.block_number)
+        return _share_price_from_totals(
+            self.total_assets_at(block), self.total_supply_at(block)
+        )
 
     def share_price_at(self, block: int) -> int:
-        """Fetch the share price (value of 1 full share) at a historical block."""
+        """Fetch the share price at a historical block, matching sdk-ts ``sharePrice()``."""
         try:
-            # Share token decimals are immutable; reuse the cached latest value.
-            return _call_view(
-                self.contract.functions.convertToAssets(10**self.decimals),
-                block_identifier=block,
-            )
+            total_assets = self.total_assets_at(block)
+            total_supply = self.total_supply_at(block)
         except BadFunctionCallOutput as exc:
             raise ValueError(
                 f"Could not read share price at block {block} for "
                 f"{self.contract_address}. The vault may not have been deployed yet."
             ) from exc
+        return _share_price_from_totals(total_assets, total_supply)
 
     def convert_to_assets(self, shares: int, block: int | None = None) -> int:
         """Convert shares to assets.
@@ -1725,23 +1765,11 @@ class OrionVault(OrionSmartContract):
         if deployed is None:
             return []
 
-        # Warm decimals cache once for the whole series.
-        one_share = 10**self.decimals
-
         result: list[dict] = []
         for timestamp, block in points:
             if block < deployed:
                 continue
-            try:
-                share_price = _call_view(
-                    self.contract.functions.convertToAssets(one_share),
-                    block_identifier=block,
-                )
-            except BadFunctionCallOutput as exc:
-                raise ValueError(
-                    f"Could not read share price at block {block} for "
-                    f"{self.contract_address}. The vault may not have been deployed yet."
-                ) from exc
+            share_price = self.share_price_at(block)
             result.append(
                 {
                     "timestamp": timestamp,
@@ -1802,9 +1830,9 @@ class OrionVault(OrionSmartContract):
                 )
             price = price_by_lower[checksum.lower()]
             token_scale = 10 ** config.token_decimals(checksum)
-            values[checksum] = (
-                int(shares) * int(price) * underlying_scale
-            ) // (price_scale * token_scale)
+            values[checksum] = (int(shares) * int(price) * underlying_scale) // (
+                price_scale * token_scale
+            )
         return values
 
     def point_in_time_total_assets(self, block: int | None = None) -> int:
@@ -1857,8 +1885,18 @@ class OrionVault(OrionSmartContract):
 
         nonce = self.w3.eth.get_transaction_count(account.address, "pending")
         setter = getattr(self.contract.functions, setter_name)
-        tx = setter(checksum_address(access_control_address)).build_transaction(
-            {"from": account.address, "nonce": nonce}
+        setter_call = setter(checksum_address(access_control_address))
+        gas_limit = gas_limit_with_buffer(
+            setter_call.estimate_gas({"from": account.address, "nonce": nonce})
+        )
+        tx = build_tx(
+            self.w3,
+            setter_call,
+            {
+                "from": account.address,
+                "nonce": nonce,
+                "gas": gas_limit,
+            },
         )
 
         signed = account.sign_transaction(tx)
@@ -1908,9 +1946,7 @@ class OrionVault(OrionSmartContract):
     def pending_underlying_claim(self, account: str) -> int:
         """Fetch escrowed underlying claimable by ``account`` (failed fulfill)."""
         return _call_view(
-            self.contract.functions.pendingUnderlyingClaim(
-                checksum_address(account)
-            )
+            self.contract.functions.pendingUnderlyingClaim(checksum_address(account))
         )
 
     def claim_underlying(self, *, key_env: str = "LP_PRIVATE_KEY") -> TransactionResult:
@@ -1951,6 +1987,7 @@ class OrionVault(OrionSmartContract):
         abi_name: str,
         fn_name: str,
         *call_args: str | bytes,
+        block: int | None = None,
     ) -> bool:
         """Return True if the ACL is unset/missing, else call the ACL view.
 
@@ -1959,7 +1996,7 @@ class OrionVault(OrionSmartContract):
         """
         try:
             getter = getattr(self.contract.functions, getter_name)
-            access_control_address = _call_view(getter())
+            access_control_address = _call_view(getter(), block_identifier=block)
         except AttributeError:
             return True
         if access_control_address == ZERO_ADDRESS:
@@ -1970,22 +2007,33 @@ class OrionVault(OrionSmartContract):
         )
         return _call_view(
             getattr(access_control.functions, fn_name)(*call_args),
+            block_identifier=block,
             tx={"from": self.contract_address},
         )
 
     def can_request_deposit(self, user: str, data: bytes = b"") -> bool:
         """Check if a user is allowed to request a deposit.
 
-        Queries the vault's depositAccessControl contract.
-        If no access control is set (zero address), returns True.
-        On-chain signature is ``canRequestDeposit(address sender, bytes data)``.
+        Requires both the deposit ACL and the holder ACL when those contracts
+        are set. An unset ACL (zero address) is treated as permissionless.
         """
-        return self._acl_allows(
+        user = checksum_address(user)
+        block = call_with_rpc_retry(lambda: self.w3.eth.block_number)
+        if not self._acl_allows(
             "depositAccessControl",
             "IOrionDepositAccessControl",
             "canRequestDeposit",
-            checksum_address(user),
+            user,
             data,
+            block=block,
+        ):
+            return False
+        return self._acl_allows(
+            "holderAccessControl",
+            "IOrionHolderAccessControl",
+            "canHoldShares",
+            user,
+            block=block,
         )
 
     def can_hold_shares(self, account: str) -> bool:
@@ -2178,21 +2226,19 @@ class OrionTransparentVault(OrionVault):
         ]
 
         progress_step("Estimating gas for submitIntent")
-        # Estimate gas needed for the transaction
         gas_estimate = self.contract.functions.submitIntent(items).estimate_gas(
             {"from": account.address, "nonce": nonce}
         )
+        gas_limit = gas_limit_with_buffer(gas_estimate)
 
-        # Add 20% buffer to gas estimate
-        gas_limit = int(gas_estimate * 1.2)
-
-        tx = self.contract.functions.submitIntent(items).build_transaction(
+        tx = build_tx(
+            self.w3,
+            self.contract.functions.submitIntent(items),
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                "gasPrice": self.w3.eth.gas_price,
-            }
+            },
         )
 
         signed = account.sign_transaction(tx)
@@ -2287,15 +2333,16 @@ class OrionEncryptedVault(OrionVault):
         gas_estimate = self.contract.functions.submitIntent(ciphertext).estimate_gas(
             {"from": account.address, "nonce": nonce}
         )
-        gas_limit = int(gas_estimate * 1.2)
+        gas_limit = gas_limit_with_buffer(gas_estimate)
 
-        tx = self.contract.functions.submitIntent(ciphertext).build_transaction(
+        tx = build_tx(
+            self.w3,
+            self.contract.functions.submitIntent(ciphertext),
             {
                 "from": account.address,
                 "nonce": nonce,
                 "gas": gas_limit,
-                "gasPrice": self.w3.eth.gas_price,
-            }
+            },
         )
 
         signed = account.sign_transaction(tx)

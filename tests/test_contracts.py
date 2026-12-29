@@ -50,6 +50,12 @@ def mock_w3():
         # Mock transaction signing and sending
         w3_instance.eth.get_transaction_count.return_value = 0
         w3_instance.eth.gas_price = 1000000000
+        w3_instance.eth.max_priority_fee = 1_000_000_000
+        w3_instance.eth.get_block.return_value = {
+            "baseFeePerGas": 1_000_000_000,
+            "timestamp": 1,
+            "number": 1,
+        }
         w3_instance.eth.account.from_key.return_value = MagicMock(address="0xDeployer")
 
         # Mock balance (default sufficient)
@@ -499,7 +505,9 @@ class TestOrionConfig:
             },
             clear=False,
         ):
-            with pytest.raises(ValueError, match="MAINNET_ORION_CONFIG_ADDRESS is required"):
+            with pytest.raises(
+                ValueError, match="MAINNET_ORION_CONFIG_ADDRESS is required"
+            ):
                 OrionConfig()
 
     @pytest.mark.usefixtures("mock_w3", "mock_load_abi")
@@ -1145,12 +1153,19 @@ class TestOrionVaults:
         )
         vault.contract.functions.maxDeposit("0xReceiver").call.return_value = 5000
         vault.contract.functions.decimals().call.return_value = 18
+        vault.contract.functions.totalSupply().call.return_value = 1000
 
         assert vault.total_assets == 1000
         assert vault.convert_to_assets(10) == 100
         assert vault.get_portfolio() == {"0xA": 100, "0xB": 200}
         assert vault.max_deposit("0xReceiver") == 5000
+        mock_w3.eth.block_number = 42
         assert vault.share_price == 10**18
+        for fn in (
+            vault.contract.functions.totalAssets,
+            vault.contract.functions.totalSupply,
+        ):
+            assert fn.return_value.call.call_args.kwargs["block_identifier"] == 42
 
         # Historical share price uses block_identifier
         assert vault.share_price_at(50) == 10**18
@@ -1161,6 +1176,9 @@ class TestOrionVaults:
         vault.contract.functions.totalSupply().call.return_value = 1_000_000
         assert vault.total_supply == 1_000_000
         assert vault.total_supply_at(50) == 1_000_000
+        vault.contract.functions.totalSupply().call.return_value = 0
+        assert vault.share_price == 0
+        vault.contract.functions.totalSupply().call.return_value = 1_000_000
 
         config_instance.underlying_asset = "0xUnderlying"
         config_instance.token_decimals = MagicMock(return_value=6)
@@ -1251,10 +1269,12 @@ class TestOrionVaults:
 
         # Test can_request_deposit (permissionless)
         vault.contract.functions.depositAccessControl().call.return_value = ZERO_ADDRESS
+        vault.contract.functions.holderAccessControl().call.return_value = ZERO_ADDRESS
         assert vault.can_request_deposit("0xUser") is True
 
         # Test can_request_deposit (with access control)
         vault.contract.functions.depositAccessControl().call.return_value = "0xAC"
+        vault.contract.functions.holderAccessControl().call.return_value = ZERO_ADDRESS
         with patch.object(mock_w3.eth, "contract") as mock_ac_contract:
             mock_ac_instance = mock_ac_contract.return_value
             mock_fn = mock_ac_instance.functions.canRequestDeposit
@@ -1262,11 +1282,31 @@ class TestOrionVaults:
             assert vault.can_request_deposit("0xUser") is True
             mock_fn.assert_called_with("0xUser", b"")
             mock_fn.return_value.call.assert_called_with(
-                {"from": vault.contract_address}
+                {"from": vault.contract_address}, block_identifier=42
             )
             mock_fn.return_value.call.return_value = False
             assert vault.can_request_deposit("0xUser") is False
             mock_fn.assert_called_with("0xUser", b"")
+
+        # Holder ACL denial also blocks deposit eligibility
+        vault.contract.functions.depositAccessControl().call.return_value = ZERO_ADDRESS
+        vault.contract.functions.holderAccessControl().call.return_value = "0xHolderAcl"
+        with patch.object(mock_w3.eth, "contract") as mock_ac_contract:
+            hold_call = (
+                mock_ac_contract.return_value.functions.canHoldShares.return_value.call
+            )
+            hold_call.return_value = False
+            assert vault.can_request_deposit("0xUser") is False
+            hold_call.assert_called_with(
+                {"from": vault.contract_address}, block_identifier=42
+            )
+            for getter in (
+                vault.contract.functions.depositAccessControl,
+                vault.contract.functions.holderAccessControl,
+            ):
+                assert (
+                    getter.return_value.call.call_args.kwargs["block_identifier"] == 42
+                )
 
         vault.contract.functions.holderAccessControl().call.return_value = ZERO_ADDRESS
         assert vault.can_hold_shares("0xUser") is True
@@ -1343,23 +1383,16 @@ class TestOrionVaults:
                 start_ts + 2 * day: 30,
             }.get(ts, 10)
         )
-        vault.contract.functions.decimals().call.return_value = 18
         vault.w3.eth.get_code.return_value = b"\x60"
-
-        def convert_side_effect(shares):
-            mock_call = MagicMock()
-            mock_call.call.return_value = shares // (10**16)  # scale down for asserts
-            return mock_call
-
-        vault.contract.functions.convertToAssets.side_effect = convert_side_effect
+        vault.contract.functions.totalAssets().call.return_value = 1_000
+        vault.contract.functions.totalSupply().call.return_value = 1_000
 
         series = vault.share_price_history(start=10, end=30, interval="1d")
         assert len(series) >= 2
         assert set(series[0].keys()) == {"timestamp", "block", "share_price"}
         assert series[0]["block"] == 10
         assert series[-1]["block"] == 30
-        # decimals warmed once for the series
-        assert vault.contract.functions.decimals().call.call_count == 1
+        assert series[0]["share_price"] == 10**18
 
         with pytest.raises(ValueError, match="Unsupported interval"):
             vault.share_price_history(start=10, end=30, interval="1h")
@@ -1400,8 +1433,8 @@ class TestOrionVaults:
             return b"\x60"
 
         vault.w3.eth.get_code.side_effect = get_code
-        vault.contract.functions.decimals().call.return_value = 18
-        vault.contract.functions.convertToAssets.return_value.call.return_value = 100
+        vault.contract.functions.totalAssets().call.return_value = 100
+        vault.contract.functions.totalSupply().call.return_value = 100
 
         series = vault.share_price_history(start=10, end=30, interval="1d")
         assert [p["block"] for p in series] == [20, 30]
@@ -1418,9 +1451,8 @@ class TestOrionVaults:
 
         MockConfig.return_value.is_orion_vault.return_value = True
         vault = OrionTransparentVault()
-        vault.contract.functions.decimals().call.return_value = 18
-        vault.contract.functions.convertToAssets.return_value.call.side_effect = (
-            BadFunctionCallOutput("Could not decode convertToAssets()")
+        vault.contract.functions.totalAssets().call.side_effect = BadFunctionCallOutput(
+            "Could not decode totalAssets()"
         )
         with pytest.raises(ValueError, match="may not have been deployed"):
             vault.share_price_at(50)
@@ -1610,9 +1642,8 @@ class TestOrionVaults:
             return_value=[(1_700_000_000, 10), (1_700_086_400, 20)]
         )
         vault._earliest_code_block = MagicMock(return_value=10)
-        vault.contract.functions.decimals().call.return_value = 18
-        vault.contract.functions.convertToAssets.return_value.call.side_effect = (
-            BadFunctionCallOutput("empty")
+        vault.contract.functions.totalAssets().call.side_effect = BadFunctionCallOutput(
+            "empty"
         )
         with pytest.raises(ValueError, match="may not have been deployed"):
             vault.share_price_history(start=10, end=20)
@@ -1853,6 +1884,7 @@ class TestOrionVaults:
 
         vault = OrionTransparentVault()
         vault.contract.functions.requestDeposit.return_value.build_transaction.return_value = {}
+        vault.contract.functions.requestDeposit.return_value.estimate_gas.return_value = 100_000
         vault_w3 = vault.w3
         vault_w3.eth.account.from_key.return_value.address = "0xDeployer"
 
@@ -1869,6 +1901,16 @@ class TestOrionVaults:
         ][0]
         assert call_args.get("gas") == gas_limit
 
+        res = vault._execute_vault_tx(
+            vault.contract.functions.requestDeposit(100),
+            error_msg="Private key missing.",
+        )
+        assert res.receipt["status"] == 1
+        call_args = vault.contract.functions.requestDeposit.return_value.build_transaction.call_args[
+            0
+        ][0]
+        assert call_args.get("gas") == 120_000
+
     @patch("orion_finance_sdk_py.contracts.OrionConfig")
     @pytest.mark.usefixtures("mock_w3", "mock_load_abi", "mock_env")
     def test_can_request_deposit_no_method(self, MockConfig):
@@ -1879,6 +1921,7 @@ class TestOrionVaults:
         vault = OrionTransparentVault()
         # Simulate ABI missing function or call error
         vault.contract.functions.depositAccessControl.side_effect = AttributeError
+        vault.contract.functions.holderAccessControl.side_effect = AttributeError
 
         assert vault.can_request_deposit("0xUser") is True
 
@@ -1963,6 +2006,13 @@ class TestOrionVaults:
         # Verify it used the contract function
         vault.contract.functions.submitIntent.assert_called()
         mock_w3.eth.send_raw_transaction.assert_called()
+        tx_params = vault.contract.functions.submitIntent.return_value.build_transaction.call_args[
+            0
+        ][0]
+        assert "gasPrice" not in tx_params
+        assert tx_params["type"] == 2
+        assert tx_params["maxPriorityFeePerGas"] == 1_000_000_000
+        assert tx_params["maxFeePerGas"] == 3_000_000_000
 
     @patch("orion_finance_sdk_py.contracts.OrionConfig")
     @pytest.mark.usefixtures("mock_w3", "mock_load_abi", "mock_env")
@@ -2003,7 +2053,9 @@ class TestOrionVaults:
         }
 
         vault = OrionTransparentVault()
-        with pytest.raises(SystemNotIdleError, match="Cannot submit order intent") as ei:
+        with pytest.raises(
+            SystemNotIdleError, match="Cannot submit order intent"
+        ) as ei:
             vault.submit_order_intent({"0xToken": 1})
         assert ei.value.status["phase_name"] == "SellingLeg"
 
