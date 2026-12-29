@@ -12,6 +12,7 @@ from orion_finance_sdk_py.rpc import (
     pick_default_mainnet_rpc,
     pick_default_rpc,
     rpc_works,
+    tx_fee_params,
 )
 
 
@@ -167,3 +168,38 @@ def test_block_at_timestamp_rejects_negative():
     w3 = MagicMock()
     with pytest.raises(ValueError, match="non-negative"):
         block_at_timestamp(w3, -1)
+
+
+def test_tx_fee_params_matches_ethers_eip1559_heuristic():
+    """sdk-ts / ethers: maxFeePerGas = 2 * baseFee + maxPriorityFeePerGas."""
+    w3 = MagicMock()
+    w3.eth.get_block.return_value = {"baseFeePerGas": 10, "timestamp": 1}
+    w3.eth.max_priority_fee = 3
+    assert tx_fee_params(w3) == {
+        "type": 2,
+        "maxPriorityFeePerGas": 3,
+        "maxFeePerGas": 23,
+    }
+
+
+def test_tx_fee_params_falls_back_to_one_gwei_priority():
+    w3 = MagicMock()
+    w3.eth.get_block.return_value = {"baseFeePerGas": 10, "timestamp": 1}
+
+    class _BadPriority:
+        def __int__(self) -> int:
+            raise RuntimeError("no priority fee")
+
+    w3.eth.max_priority_fee = _BadPriority()
+    assert tx_fee_params(w3) == {
+        "type": 2,
+        "maxPriorityFeePerGas": 1_000_000_000,
+        "maxFeePerGas": 1_000_000_020,
+    }
+
+
+def test_tx_fee_params_legacy_gas_price_without_base_fee():
+    w3 = MagicMock()
+    w3.eth.get_block.return_value = {"timestamp": 1}
+    w3.eth.gas_price = 42
+    assert tx_fee_params(w3) == {"gasPrice": 42}

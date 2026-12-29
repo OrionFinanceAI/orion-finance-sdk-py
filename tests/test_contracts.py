@@ -50,6 +50,12 @@ def mock_w3():
         # Mock transaction signing and sending
         w3_instance.eth.get_transaction_count.return_value = 0
         w3_instance.eth.gas_price = 1000000000
+        w3_instance.eth.max_priority_fee = 1_000_000_000
+        w3_instance.eth.get_block.return_value = {
+            "baseFeePerGas": 1_000_000_000,
+            "timestamp": 1,
+            "number": 1,
+        }
         w3_instance.eth.account.from_key.return_value = MagicMock(address="0xDeployer")
 
         # Mock balance (default sufficient)
@@ -499,7 +505,9 @@ class TestOrionConfig:
             },
             clear=False,
         ):
-            with pytest.raises(ValueError, match="MAINNET_ORION_CONFIG_ADDRESS is required"):
+            with pytest.raises(
+                ValueError, match="MAINNET_ORION_CONFIG_ADDRESS is required"
+            ):
                 OrionConfig()
 
     @pytest.mark.usefixtures("mock_w3", "mock_load_abi")
@@ -1963,6 +1971,13 @@ class TestOrionVaults:
         # Verify it used the contract function
         vault.contract.functions.submitIntent.assert_called()
         mock_w3.eth.send_raw_transaction.assert_called()
+        tx_params = vault.contract.functions.submitIntent.return_value.build_transaction.call_args[
+            0
+        ][0]
+        assert "gasPrice" not in tx_params
+        assert tx_params["type"] == 2
+        assert tx_params["maxPriorityFeePerGas"] == 1_000_000_000
+        assert tx_params["maxFeePerGas"] == 3_000_000_000
 
     @patch("orion_finance_sdk_py.contracts.OrionConfig")
     @pytest.mark.usefixtures("mock_w3", "mock_load_abi", "mock_env")
@@ -2003,7 +2018,9 @@ class TestOrionVaults:
         }
 
         vault = OrionTransparentVault()
-        with pytest.raises(SystemNotIdleError, match="Cannot submit order intent") as ei:
+        with pytest.raises(
+            SystemNotIdleError, match="Cannot submit order intent"
+        ) as ei:
             vault.submit_order_intent({"0xToken": 1})
         assert ei.value.status["phase_name"] == "SellingLeg"
 

@@ -10,6 +10,7 @@ from web3 import Web3
 
 from .console_ui import progress_step
 from .contracts import TransactionResult
+from .rpc import tx_fee_params
 from .utils import checksum_address, validate_var
 
 IERC20_ABI: list[dict[str, Any]] = [
@@ -146,7 +147,7 @@ def _send_token_tx(w3: Web3, fn, key: str, action: str) -> TransactionResult:
         {
             "from": account.address,
             "nonce": w3.eth.get_transaction_count(account.address, "pending"),
-            "gasPrice": w3.eth.gas_price,
+            **tx_fee_params(w3),
         }
     )
     signed = account.sign_transaction(tx)

@@ -152,6 +152,35 @@ def get_block(w3: Web3, block_identifier):
     return call_with_rpc_retry(lambda: w3.eth.get_block(block_identifier))
 
 
+# Ethers v6 ``Provider.getFeeData`` fallback when ``eth_maxPriorityFeePerGas`` is missing.
+_DEFAULT_MAX_PRIORITY_FEE_WEI = 1_000_000_000
+
+
+def tx_fee_params(w3: Web3) -> dict[str, int]:
+    """Fee fields for a write, matching ethers v6 / sdk-ts.
+
+    On EIP-1559 chains this returns a type-2 fee pair:
+    ``maxPriorityFeePerGas`` from the node (1 gwei if unavailable) and
+    ``maxFeePerGas = 2 * baseFeePerGas + maxPriorityFeePerGas``.
+    Pre-London chains get a legacy ``gasPrice``.
+    """
+    block = get_block(w3, "latest")
+    base_fee = block.get("baseFeePerGas") if hasattr(block, "get") else None
+    if base_fee is None:
+        return {"gasPrice": int(w3.eth.gas_price)}
+
+    try:
+        priority = int(w3.eth.max_priority_fee)
+    except Exception:
+        priority = _DEFAULT_MAX_PRIORITY_FEE_WEI
+
+    return {
+        "type": 2,
+        "maxPriorityFeePerGas": priority,
+        "maxFeePerGas": int(base_fee) * 2 + priority,
+    }
+
+
 def block_at_timestamp(
     w3: Web3,
     timestamp: int,
