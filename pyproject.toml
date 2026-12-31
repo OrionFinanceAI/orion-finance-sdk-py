@@ -86,6 +86,7 @@ override-dependencies = [
     "filelock>=4.2.1",
     "virtualenv>=21.14.9",
     "soupsieve>=4.0.0",
+    "docutils>=0.23.1",
 ]
 exclude-newer = "7 days"
 # certifi: allow CA-bundle security bumps through the cooldown (eMudhra / emSign incident)
