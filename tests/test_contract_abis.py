@@ -106,7 +106,7 @@ def test_vault_abi_includes_272_methods():
 
 
 def test_access_control_interface_abis():
-    """Interface ABIs from abis-v2.7.10 include the ACL view methods."""
+    """Interface ABIs from abis-v2.9.2 include the ACL view methods."""
     deposit = {
         item["name"]
         for item in load_contract_abi("IOrionDepositAccessControl")
@@ -125,6 +125,34 @@ def test_access_control_interface_abis():
     assert "canRequestDeposit" in deposit
     assert "canHoldShares" in holder
     assert "canTransferShares" in transfer
+    transfer_fn = next(
+        item
+        for item in load_contract_abi("IOrionTransferAccessControl")
+        if item.get("type") == "function" and item.get("name") == "canTransferShares"
+    )
+    assert [inp["name"] for inp in transfer_fn["inputs"]] == [
+        "from",
+        "to",
+        "value",
+        "data",
+    ]
+
+
+def test_config_abi_includes_292_events_and_mins():
+    abi = load_contract_abi("OrionConfig")
+    functions = {
+        item["name"]
+        for item in abi
+        if isinstance(item, dict) and item.get("type") == "function"
+    }
+    events = {
+        item["name"]
+        for item in abi
+        if isinstance(item, dict) and item.get("type") == "event"
+    }
+    assert "minDepositAmount" in functions
+    assert "minRedeemAmount" in functions
+    assert "HpkePublicKeyUpdated" in events
 
 
 def test_invalid_abi_name():
