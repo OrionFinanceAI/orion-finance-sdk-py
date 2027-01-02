@@ -7,6 +7,20 @@ release-please maintains new sections going forward.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [2.5.0](https://github.com/OrionFinanceAI/orion-finance-sdk-py/compare/v2.4.2...v2.5.0) (2027-01-02)
+
+
+### Features
+
+* **abis:** pin protocol ABIs to abis-v2.9.2 ([aaacde1](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/aaacde18f60337847c5272abd772b7118ad51ddf))
+* pin protocol ABIs to 2.9.2 and update the transfer ACL check ([3f908c7](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/3f908c78738c07af41775fbfd815e93a71eb2812))
+
+
+### Bug Fixes
+
+* call canTransferShares with from, to, value, and data ([7c1b569](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/7c1b569767d6621ceaa34f8c7d5529b30b118507))
+* **deps:** override docutils to 0.23.1 for CVE-2026-144963 ([7235cec](https://github.com/OrionFinanceAI/orion-finance-sdk-py/commit/7235cec1631ba97923aa87df4a67cc5496ebabbb))
+
 ## [2.4.2](https://github.com/OrionFinanceAI/orion-finance-sdk-py/compare/v2.4.1...v2.4.2) (2026-12-29)
 
 
