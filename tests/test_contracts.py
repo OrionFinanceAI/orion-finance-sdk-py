@@ -1313,7 +1313,7 @@ class TestOrionVaults:
         vault.contract.functions.transferAccessControl().call.return_value = (
             ZERO_ADDRESS
         )
-        assert vault.can_transfer_shares("0xUser") is True
+        assert vault.can_transfer_shares("0xUser", "0xUser", 1) is True
 
     @patch("orion_finance_sdk_py.contracts.OrionConfig")
     @pytest.mark.usefixtures("mock_w3", "mock_load_abi", "mock_env")
@@ -1974,8 +1974,8 @@ class TestOrionVaults:
         with patch.object(mock_w3.eth, "contract") as mock_ac_contract:
             mock_fn = mock_ac_contract.return_value.functions.canTransferShares
             mock_fn.return_value.call.return_value = False
-            assert vault.can_transfer_shares("0xUser") is False
-            mock_fn.assert_called_with("0xUser", b"")
+            assert vault.can_transfer_shares("0xSender", "0xRecipient", 1) is False
+            mock_fn.assert_called_with("0xSender", "0xRecipient", 1, b"")
             mock_fn.return_value.call.assert_called_with(
                 {"from": vault.contract_address}
             )

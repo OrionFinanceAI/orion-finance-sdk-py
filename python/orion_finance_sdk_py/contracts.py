@@ -1986,7 +1986,7 @@ class OrionVault(OrionSmartContract):
         getter_name: str,
         abi_name: str,
         fn_name: str,
-        *call_args: str | bytes,
+        *call_args: str | bytes | int,
         block: int | None = None,
     ) -> bool:
         """Return True if the ACL is unset/missing, else call the ACL view.
@@ -2048,17 +2048,21 @@ class OrionVault(OrionSmartContract):
             checksum_address(account),
         )
 
-    def can_transfer_shares(self, sender: str, data: bytes = b"") -> bool:
-        """Check if ``sender`` may transfer vault shares.
+    def can_transfer_shares(
+        self, from_address: str, to: str, value: int, data: bytes = b""
+    ) -> bool:
+        """Check if a share transfer from ``from_address`` to ``to`` is allowed.
 
         If no transfer access control is set (zero address), returns True.
-        On-chain signature is ``canTransferShares(address sender, bytes data)``.
+        On-chain signature is ``canTransferShares(address from, address to, uint256 value, bytes data)``.
         """
         return self._acl_allows(
             "transferAccessControl",
             "IOrionTransferAccessControl",
             "canTransferShares",
-            checksum_address(sender),
+            checksum_address(from_address),
+            checksum_address(to),
+            value,
             data,
         )
 

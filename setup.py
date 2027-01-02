@@ -8,26 +8,26 @@ import urllib.request
 from setuptools import find_packages, setup
 from setuptools.command.build_py import build_py
 
-DEFAULT_ABI_VERSION = "abis-v2.7.10"
+DEFAULT_ABI_VERSION = "abis-v2.9.2"
 
 # SHA-256 of each ABI in the DEFAULT_ABI_VERSION release. A download that does not
 # match is deleted and the build fails, so a replaced release asset cannot silently
 # change the ABIs this package ships. When bumping DEFAULT_ABI_VERSION, regenerate
 # these from the new release and cross-check them against contract-abis.tar.gz.
 ABI_SHA256 = {
-    "OrionConfig": "c793f225700e3f76bc6db0427f39f9343ee10faec5433a882c7349b8b3a4b708",
-    "TransparentVaultFactory": "c0e1c8dc2c485b34a070d019ba64445c2bcda3b819fef4497d26e4921b7c4f64",
-    "EncryptedVaultFactory": "4783e451e9b13fb87bfc1b16d2e1baa250cd7380e381dd978f0f6f80e14b4a38",
+    "OrionConfig": "168d58b9c73088ea54c87185585a3fd840e03e0549843321fe1e34949f82d3c5",
+    "TransparentVaultFactory": "ce2d233906f13e1119f8508ca388c5800504aac87e085cf2f3635d1acb89b499",
+    "EncryptedVaultFactory": "3eafd198fa34b7e55c5064b434823dcb7c37fcaa1070b4c8431e1ed90053ccee",
     "OrionVault": "ac6d85af803cbb9b7726664eec4f854e547ebac45e3fab04474e23de9c4eb5b6",
-    "OrionTransparentVault": "19748cbbcff5a421ef8c3ed39b5564cf7231fbb7aba78727231094d0378870d9",
-    "OrionEncryptedVault": "b0a6d34c042b73e437372b6c0e452430f370bbf1adcde3af0e1d15b73a2af4db",
-    "LiquidityOrchestrator": "aac6fad423266222a0d3bd71d8196de15b27fdc091762fc418e77dc5751468cf",
-    "PriceAdapterRegistry": "f29b443f083a7c274171912ade4201a274758b6b1da2a4946c0341577a0afa06",
-    "ErrorsLib": "17c6feefccfef8d47c24228a6c99db3d0f65cc5922cbd87618c4be711929a41d",
+    "OrionTransparentVault": "cfbf7073486fed88b7807d9b3043ff976fc36459eabe199d5829c56ce2bed7e4",
+    "OrionEncryptedVault": "ba6583ccf33601142e9ff732c7ffc267d4511c8eec62dd16a4ad2b9ce7e1d640",
+    "LiquidityOrchestrator": "793988238cb0f6aad3aa4bd32ab3a891028c715393724d347c4cd91f4c8df667",
+    "PriceAdapterRegistry": "41a579527146131980eb53ea1a086d74b8eedd0be4dc2a3c1ff9667af40a9acf",
+    "ErrorsLib": "82efcbf93bbd10ea7158c12116d4a88d1ea8d33a4ac1943b1db6207944525f96",
     "IExecutionAdapter": "91130a6b93d8c72ad43972b6a7900dd9ef7f44ab9d7ee9378fd16a491d1868f8",
     "IOrionDepositAccessControl": "e699be12625ee96d1537fcbb0eb616bc9c1f656ca6b019048ba0bcec061c5e34",
     "IOrionHolderAccessControl": "adef7fc2eea0d79afe48566c7f2faf8527dbd496d7a533ad8c7810193733438c",
-    "IOrionTransferAccessControl": "b44c4d0bfedc38bbbdecb6e1318609d7919900c4ff1ce74304ae267391949bfd",
+    "IOrionTransferAccessControl": "907ec9655c8177212620da5ae1d4886ae585c3826a5e2021f3d2f202440631fd",
 }
 
 
